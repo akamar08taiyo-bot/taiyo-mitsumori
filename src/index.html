@@ -1368,14 +1368,23 @@ function App() {
     // アプリ全体を落とす原因になるため、無効として扱いログイン画面を表示する。
     // （保存済みの見積・フォルダ等のデータは別キーのため消えない）
     if (v && (!v.officeCode || !v.userName)) return null;
+    const portalOffice = portalSessionOfficeShort();
+    if (v && portalOffice && v.office !== portalOffice + '営業所') return null;
     return v;
   });
-  const [officeInfo, setOfficeInfo] = useState(() => loadStorage(STORAGE_KEYS.OFFICE_INFO, {
-    companyName: '太陽シルバーサービス㈱', officeName: '小倉営業所',
-    postal: '802-0011', address: '福岡県北九州市小倉北区重住3丁目11-21',
-    phone: '093-952-1616', fax: '093-952-1627', manager: '森口 賢一',
-    staffName: '', email: '',
-  }));
+  const [officeInfo, setOfficeInfo] = useState(() => {
+    const saved = loadStorage(STORAGE_KEYS.OFFICE_INFO, {
+      companyName: '太陽シルバーサービス㈱', officeName: '小倉営業所',
+      postal: '802-0011', address: '福岡県北九州市小倉北区重住3丁目11-21',
+      phone: '093-952-1616', fax: '093-952-1627', manager: '森口 賢一',
+      staffName: '', email: '',
+    });
+    const master = OFFICE_MASTER.find(o => o.name === portalSessionOfficeShort() + '営業所');
+    if (!master || loginInfo?.office !== master.name) return saved;
+    return {...saved, companyName: '太陽シルバーサービス㈱', officeName: master.name, postal: master.postal,
+      address: master.address, phone: master.phone, fax: master.fax, manager: master.manager,
+      staffName: loginInfo.userName, email: saved.officeName === master.name ? saved.email : ''};
+  });
   const [showOfficeModal, setShowOfficeModal] = useState(false);
 
   // === Escキー / Ctrl+Z キーバインド ===
@@ -1436,7 +1445,7 @@ function App() {
     setLoginInfo(info);
     const master = OFFICE_MASTER.find(o => o.name === info.office);
     if (master) {
-      setOfficeInfo(prev => ({ ...prev, companyName: '太陽シルバーサービス㈱', officeName: master.name, postal: master.postal, address: master.address, phone: master.phone, fax: master.fax, manager: master.manager, staffName: info.userName }));
+      setOfficeInfo(prev => ({ ...prev, companyName: '太陽シルバーサービス㈱', officeName: master.name, postal: master.postal, address: master.address, phone: master.phone, fax: master.fax, manager: master.manager, staffName: info.userName, email: prev.officeName === master.name ? prev.email : '' }));
     } else {
       setOfficeInfo(prev => ({ ...prev, staffName: info.userName }));
     }
