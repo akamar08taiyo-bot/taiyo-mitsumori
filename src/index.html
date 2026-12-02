@@ -1025,6 +1025,33 @@ const XL_C = {
   tint: 'F0F7FF', tint2: 'EFF6FF', zebra: 'F8FBFF', head: 'DBEAFE', ink: '1F2937', ink2: '111827', sub: '4B5563', sub2: '374151',
   slate: '475569', mute: '94A3B8', gray: '6B7280', hl: 'FEF08A', hlInk: '713F12', red: 'DC2626', red2: 'B91C1C', up: 'C0392B', down: '15803D',
 };
+// 見積書・提案書・価格改定の Excel の色を、役目ごとに分けたもの（xlDocHeader・buildQuoteXlsx・buildKaiteiXlsx が使う）。
+// XL_PAL_BLUE：これまでの青の配色（XL_C の値のまま）。今は見積作成モードの御見積書を部品（taiyo-estimate.js）なしで出すときだけ使う（その出力は前と同じ）。
+// XL_PAL_EST：御見積書（特定福祉用具の販売見積書＝会社の見積書の原本 mitsumori.xltx）と同じ色合い。提案書と価格改定のご案内に使う
+//   （2026-12-02 ユーザーの指示「提案書・価格改定は色合いを変えてください。」）。題は紺の字（1F3864）に薄い水色の帯（DDEEF9）と紺の二重線、
+//   表の見出しの行・カテゴリの見出し・左の項目名（見積番号・発行日・見積有効期限…）は地 DDEEF9 に黒い字、ほかの字と罫線は黒、
+//   表の外枠と見出しの下は太め（medium）、行の間は細い線（thin）、条件や発行元の中の軽い区切りは点線（hair）、しま模様なし、合計の枠は白地に黒の太い線。
+//   印刷の色（handlePrint の提案書の estCss・buildKaiteiPrintHtml）も同じ値。赤字の行・マーカー（黄色）・値上がり（赤）／値下がり（緑）は XL_C のまま
+// 塗りの undefined は「塗りなし（白）」、罫線は ws.box の「線種:色」
+const XL_PAL_BLUE = {
+  // 字
+  titleInk: XL_C.navy, ink: XL_C.ink, ink2: XL_C.ink2, sub: XL_C.sub, sub2: XL_C.sub2, label: XL_C.blue, strong: XL_C.navy, strong2: XL_C.navy2,
+  suffix: XL_C.blue3, tax: XL_C.slate, mute: XL_C.mute, upInk: XL_C.gray,
+  // 塗り
+  titleFill: undefined, boxFill: XL_C.tint, labelFill: XL_C.tint, headFill: XL_C.head, groupFill: XL_C.tint2, totalFill: XL_C.tint2, sumFill: 'F8FAFC', zebra: XL_C.zebra,
+  // 罫線
+  titleRule: 'medium:' + XL_C.blue3, underline: 'thin:' + XL_C.blue4, box: 'thin:' + XL_C.line, sep: 'thin:' + XL_C.line3, staffRule: 'dashed:' + XL_C.line,
+  stampRule: 'thin:' + XL_C.line3, stampLine: XL_C.blue4, table: 'thin:' + XL_C.line, row: 'thin:' + XL_C.line3, headRule: 'thin:' + XL_C.blue4, groupHeadRule: undefined,
+  sumBox: 'thin:CBD5E1', sumRow: 'thin:E2E8F0', totalRule: 'medium:' + XL_C.blue3,
+};
+const XL_PAL_EST = {
+  titleInk: '1F3864', ink: '000000', ink2: '000000', sub: '000000', sub2: '000000', label: '000000', strong: '000000', strong2: '000000',
+  suffix: '000000', tax: '000000', mute: '000000', upInk: '000000',
+  titleFill: 'DDEEF9', boxFill: undefined, labelFill: 'DDEEF9', headFill: 'DDEEF9', groupFill: 'DDEEF9', totalFill: undefined, sumFill: undefined, zebra: undefined,
+  titleRule: 'double:1F3864', underline: 'thin:000000', box: 'thin:000000', sep: 'hair:000000', staffRule: 'hair:000000',
+  stampRule: 'thin:000000', stampLine: '000000', table: 'medium:000000', row: 'thin:000000', headRule: 'medium:000000', groupHeadRule: 'medium:000000',
+  sumBox: 'medium:000000', sumRow: 'thin:000000', totalRule: 'medium:000000',
+};
 // 字間をあける（印刷の letter-spacing の代わりに半角スペースを挟む。空白・括弧の前後は詰める）
 const xlSpaced = (s) => {
   const chars = [...String(s || '')];
@@ -1129,26 +1156,28 @@ const xlDocHeader = (book, ws, L, h) => {
   const k = h.k || 1;
   const sz = (v) => (k === 1 ? v : Math.round(v * k * 2) / 2);
   const F = (o) => Object.assign({ name: XL_MINCHO }, o, o.sz ? { sz: sz(o.sz) } : {});
-  const BOX = 'thin:' + XL_C.line;
+  // h.pal：色（XL_PAL_EST＝提案書・価格改定。渡さなければこれまでの青）
+  const P = h.pal || XL_PAL_BLUE;
+  const BOX = P.box;
   const heights = [];
   const b0 = L.boxStart, b1 = L.last, boxW = spanMm(b0, b1);
   // --- 右：発行元ボックス（1行1項目） ---
   const right = [];
   (h.meta || []).forEach(([lb, val]) => right.push({ kind: 'meta', lb, val, ht: 14 * k }));
   const iss = h.issuer;
-  right.push({ kind: 'line', t: iss.company, font: F({ sz: 10, b: true, color: XL_C.navy }), ht: 15 * k, top: 'thin:' + XL_C.blue4 });
-  if (iss.office) right.push({ kind: 'line', t: iss.office, font: F({ sz: 9, b: true, color: XL_C.navy2 }), ht: 13 * k });
+  right.push({ kind: 'line', t: iss.company, font: F({ sz: 10, b: true, color: P.strong }), ht: 15 * k, top: P.underline });
+  if (iss.office) right.push({ kind: 'line', t: iss.office, font: F({ sz: 9, b: true, color: P.strong2 }), ht: 13 * k });
   [iss.postal ? '〒' + iss.postal : '', iss.address, iss.phone ? 'TEL ' + iss.phone : '', iss.fax ? 'FAX ' + iss.fax : ''].forEach(t => {
-    if (t) right.push({ kind: 'line', t, font: F({ sz: 8, color: XL_C.sub }), ht: 11.5 * k * xlLineCount(t, boxW - 3, sz(8)) + 0.5, wrap: true });
+    if (t) right.push({ kind: 'line', t, font: F({ sz: 8, color: P.sub }), ht: 11.5 * k * xlLineCount(t, boxW - 3, sz(8)) + 0.5, wrap: true });
   });
-  right.push({ kind: 'line', t: '登録番号　' + iss.invoice, font: F({ sz: 7.5, b: true, color: XL_C.blue }), ht: 12 * k });
+  right.push({ kind: 'line', t: '登録番号　' + iss.invoice, font: F({ sz: 7.5, b: true, color: P.label }), ht: 12 * k });
   let firstStaff = true;
   [['所 長', iss.manager], ['担 当', iss.staff]].forEach(([lb, nm]) => {
     if (!nm) return;
-    right.push({ kind: 'line', t: lb + '　' + nm, font: F({ sz: 8.5, color: XL_C.sub }), ht: 13 * k, top: firstStaff ? 'dashed:' + XL_C.line : undefined });
+    right.push({ kind: 'line', t: lb + '　' + nm, font: F({ sz: 8.5, color: P.sub }), ht: 13 * k, top: firstStaff ? P.staffRule : undefined });
     firstStaff = false;
   });
-  right.push({ kind: 'stampLabel', ht: 12 * k, top: 'thin:' + XL_C.line3 });
+  right.push({ kind: 'stampLabel', ht: 12 * k, top: P.stampRule });
   right.forEach((it, i) => { it.r = i; heights[i] = it.ht; });
   const stampLabelRow = right.length - 1, stampTop = right.length;
   // --- 左：題名・宛名・挨拶・条件 ---
@@ -1167,20 +1196,20 @@ const xlDocHeader = (book, ws, L, h) => {
   // 題名は字間をあけて入るならあけ、入らなければ詰める（それでも長ければ縮小）
   const spaced = xlTitle(h.title);
   const title = xlTextEm(spaced) * sz(22) * 25.4 / 72 * 1.06 + 3 <= leftW ? spaced : h.title;
-  ws.box(tR[0], 0, tR[1], L1, title, { font: F({ sz: 22, b: true, color: XL_C.navy }), border: { b: 'medium:' + XL_C.blue3 }, align: { v: 'bottom', shrink: true } });
+  ws.box(tR[0], 0, tR[1], L1, title, { font: F({ sz: 22, b: true, color: P.titleInk }), fill: P.titleFill, border: { b: P.titleRule }, align: { v: 'bottom', shrink: true } });
   const cR = alloc((h.clientLines * 20 + 9) * k);
-  ws.box(cR[0], 0, cR[1], L1, { rich: h.client }, { font: h.client[0].font, border: { b: 'thin:' + XL_C.blue4 }, align: { v: 'bottom', wrap: true } });
+  ws.box(cR[0], 0, cR[1], L1, { rich: h.client }, { font: h.client[0].font, border: { b: P.underline }, align: { v: 'bottom', wrap: true } });
   const gR = alloc(xlLineCount(h.greeting, leftW, sz(8.5)) * 12.5 * k + 8);
-  ws.box(gR[0], 0, gR[1], L1, h.greeting, { font: F({ sz: 8.5, color: XL_C.sub }), align: { v: 'center', wrap: true } });
+  ws.box(gR[0], 0, gR[1], L1, h.greeting, { font: F({ sz: 8.5, color: P.sub }), align: { v: 'center', wrap: true } });
   if (h.terms && h.terms.length) {
     alloc(13 * k); // 挨拶との間
     const valW = spanMm(1, L1);
     h.terms.forEach(([lb, val], i) => {
       const r = lr++;
       heights[r] = Math.max(heights[r] || 0, Math.max(13 * k, xlLineCount(val, valW, sz(7.5)) * 10.5 * k + 4));
-      const t = i === 0 ? BOX : undefined, b = i === h.terms.length - 1 ? BOX : 'thin:' + XL_C.line3;
-      ws.box(r, 0, r, 0, lb, { font: F({ sz: 7, b: true, color: XL_C.blue }), fill: XL_C.tint, border: { l: BOX, t, b }, align: { v: 'center' } });
-      ws.box(r, 1, r, L1, val, { font: F({ sz: 7.5, color: XL_C.sub2 }), border: { r: BOX, t, b }, align: { v: 'center', wrap: true } });
+      const t = i === 0 ? BOX : undefined, b = i === h.terms.length - 1 ? BOX : P.sep;
+      ws.box(r, 0, r, 0, lb, { font: F({ sz: 7, b: true, color: P.label }), fill: P.labelFill, border: { l: BOX, t, b }, align: { v: 'center' } });
+      ws.box(r, 1, r, L1, val, { font: F({ sz: 7.5, color: P.sub2 }), border: { r: BOX, t, b }, align: { v: 'center', wrap: true } });
     });
   }
   // --- 印影欄：15mm 角の枠が入る高さを確保 ---
@@ -1194,23 +1223,23 @@ const xlDocHeader = (book, ws, L, h) => {
   right.forEach(it => {
     const r = it.r;
     if (it.kind === 'meta') {
-      const bot = 'thin:' + XL_C.line3;
-      ws.box(r, b0, r, bl, it.lb, { font: F({ sz: 8, b: true, color: XL_C.blue }), fill: XL_C.tint, border: edge(r, b0, bl, undefined, bot), align: { v: 'center', indent: 1 } });
-      ws.box(r, bl + 1, r, b1, it.val, { font: F({ sz: 8.5, b: true, color: XL_C.sub }), fill: XL_C.tint, border: edge(r, bl + 1, b1, undefined, bot), align: { h: 'right', v: 'center', indent: 1, shrink: true } });
+      const bot = P.sep;
+      ws.box(r, b0, r, bl, it.lb, { font: F({ sz: 8, b: true, color: P.label }), fill: P.labelFill, border: edge(r, b0, bl, undefined, bot), align: { v: 'center', indent: 1 } });
+      ws.box(r, bl + 1, r, b1, it.val, { font: F({ sz: 8.5, b: true, color: P.sub }), fill: P.boxFill, border: edge(r, bl + 1, b1, undefined, bot), align: { h: 'right', v: 'center', indent: 1, shrink: true } });
     } else if (it.kind === 'line') {
-      ws.box(r, b0, r, b1, it.t, { font: it.font, fill: XL_C.tint, border: edge(r, b0, b1, it.top), align: { v: 'center', wrap: !!it.wrap, shrink: !it.wrap, indent: 1 } });
+      ws.box(r, b0, r, b1, it.t, { font: it.font, fill: P.boxFill, border: edge(r, b0, b1, it.top), align: { v: 'center', wrap: !!it.wrap, shrink: !it.wrap, indent: 1 } });
     } else {
-      ws.box(r, b0, r, b1, null, { fill: XL_C.tint, border: edge(r, b0, b1, it.top) });
+      ws.box(r, b0, r, b1, null, { fill: P.boxFill, border: edge(r, b0, b1, it.top) });
     }
   });
-  ws.box(stampTop, b0, boxBottom, b1, null, { fill: XL_C.tint, border: { l: BOX, r: BOX, b: BOX } });
+  ws.box(stampTop, b0, boxBottom, b1, null, { fill: P.boxFill, border: { l: BOX, r: BOX, b: BOX } });
   // 所長印・担当印（15mm 角）。印刷と同じくボックスの右下に並べる
   const colAt = (x) => { let acc = 0; for (let c = 0; c < mm.length; c++) { if (x < acc + mm[c] || c === mm.length - 1) return { c, dx: Math.max(0, x - acc) }; acc += mm[c]; } return { c: 0, dx: 0 }; };
   const boxRight = spanMm(0, b1), sq = 15;
   [['所長印', boxRight - 2.2 - sq - 4 - sq], ['担当印', boxRight - 2.2 - sq]].forEach(([label, x]) => {
     const p = colAt(x);
-    ws.rect({ c: p.c, r: stampLabelRow, dx: p.dx, dy: 0.5, w: sq, h: Math.max(2.5, heights[stampLabelRow] * 25.4 / 72 - 1), text: label, textSize: sz(7), textBold: true, textColor: XL_C.blue3, name: label });
-    ws.rect({ c: p.c, r: stampTop, dx: p.dx, dy: 0.8, w: sq, h: sq, line: XL_C.blue4, fill: 'FFFFFF', name: label + 'の枠' });
+    ws.rect({ c: p.c, r: stampLabelRow, dx: p.dx, dy: 0.5, w: sq, h: Math.max(2.5, heights[stampLabelRow] * 25.4 / 72 - 1), text: label, textSize: sz(7), textBold: true, textColor: P.suffix, name: label });
+    ws.rect({ c: p.c, r: stampTop, dx: p.dx, dy: 0.8, w: sq, h: sq, line: P.stampLine, fill: 'FFFFFF', name: label + 'の枠' });
   });
   heights.forEach((ht, r) => ws.height(r, ht));
   return Math.max(lr, end);
@@ -4654,7 +4683,10 @@ function App() {
       if (wrap) pt = 14 * KAITEI_K;
       return 'font-size:' + pt.toFixed(1) + 'pt;letter-spacing:' + ls.toFixed(3) + 'em;text-indent:' + ls.toFixed(3) + 'em;white-space:' + (wrap ? 'normal' : 'nowrap') + ';';
     })();
-    // 提案書モードと統一感のあるスタイル（明朝・ネイビー・ブルー基調）
+    // 色合いは御見積書（特定福祉用具の販売見積書＝会社の見積書の原本 mitsumori.xltx）と同じ（2026-12-02 ユーザーの指示「提案書・価格改定は色合いを変えてください。」）。
+    // 題は紺の字（#1F3864）に薄い水色の帯（#DDEEF9）と紺の二重線、表の見出しの行（改定前・改定後とも）と左の項目名（発行日）は地 #DDEEF9 に黒い字、
+    // ほかの字と罫線は黒（表の外枠・見出しの下は 2px、行の間は 1px、発行元の中の軽い区切りは点線）、しま模様なし、地は白。値上がり（赤）・値下がり（緑）は残す。
+    // Excel（buildKaiteiXlsx の XL_PAL_EST）と提案書の印刷（handlePrint の estCss）も同じ色。以前は明朝・ネイビー・ブルー基調
     // 字の大きさ（pt）は下に書いた値の KAITEI_K 倍にする（kScale）。mm・px の幅や余白はそのまま
     const kScale = (css) => css.replace(/(\d+(?:\.\d+)?)pt\b/g, (m, n) => (Math.round(Number(n) * KAITEI_K * 100) / 100) + 'pt');
     // @page：上下 12mm は用紙の設定で取る（2ページ目からも同じ余白になり、下の余白が白紙の次のページに出ない）。
@@ -4663,57 +4695,54 @@ function App() {
     return '<style>' + kScale(''
       + '@page{size:A4 portrait;margin:12mm 0;}'
       + '#print-content-holder,#print-content-holder *{box-sizing:border-box;}'
-      + '#print-content-holder{font-family:"BIZ UDPMincho","BIZ UDMincho","Yu Mincho","YuMincho","Hiragino Mincho ProN","Hiragino Mincho Pro",serif;font-weight:500;color:#1f2937;background:#fff;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;-webkit-font-smoothing:antialiased;letter-spacing:0.02em;}'
+      + '#print-content-holder{font-family:"BIZ UDPMincho","BIZ UDMincho","Yu Mincho","YuMincho","Hiragino Mincho ProN","Hiragino Mincho Pro",serif;font-weight:500;color:#000;background:#fff;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;-webkit-font-smoothing:antialiased;letter-spacing:0.02em;}'
       + '#print-content-holder .kaitei-doc{width:210mm;min-height:297mm;margin:0 auto;background:#fff;padding:12mm 10mm;box-sizing:border-box;font-size:9.5pt;line-height:1.6;overflow:hidden;}'
       + '#print-content-holder .page{max-width:180mm;margin:0 auto;padding:5mm 4mm;}'
       + '#print-content-holder .doc-header{display:flex;justify-content:space-between;gap:8mm;margin-bottom:5mm;align-items:flex-start;page-break-inside:avoid;}'
       + '#print-content-holder .doc-header .left{flex:1;min-width:0;}'
       + '#print-content-holder .doc-header .right{width:70mm;flex-shrink:0;}'
-      + '#print-content-holder .title{font-family:"BIZ UDPMincho","BIZ UDMincho","Yu Mincho","YuMincho","Hiragino Mincho ProN",serif;font-size:22pt;font-weight:600;letter-spacing:0.5em;color:#1e3a8a;padding:0 0 6px 0;margin:0 0 10px 0;text-indent:0.5em;border-bottom:1.5px solid #3b82f6;}'
-      + '#print-content-holder .client{font-size:15pt;font-weight:normal;padding:4px 4px 6px;color:#111827;border-bottom:1px solid #93c5fd;letter-spacing:0.05em;}'
-      + '#print-content-holder .client .suffix{font-size:10.5pt;font-weight:400;margin-left:8px;color:#3b82f6;}'
-      + '#print-content-holder .greeting{font-size:8.5pt;margin-top:8px;padding-left:2px;line-height:1.7;color:#4b5563;}'
-      + '#print-content-holder .issuer{font-size:8.5pt;line-height:1.4;border:1px solid #bfdbfe;background:#f0f7ff;padding:5px 8px;}'
+      + '#print-content-holder .title{font-family:"BIZ UDPMincho","BIZ UDMincho","Yu Mincho","YuMincho","Hiragino Mincho ProN",serif;font-size:22pt;font-weight:600;letter-spacing:0.5em;color:#1F3864;background:#DDEEF9;padding:0 0 6px 0;margin:0 0 10px 0;text-indent:0.5em;border-bottom:3px double #1F3864;}'
+      + '#print-content-holder .client{font-size:15pt;font-weight:normal;padding:4px 4px 6px;color:#000;border-bottom:1px solid #000;letter-spacing:0.05em;}'
+      + '#print-content-holder .client .suffix{font-size:10.5pt;font-weight:400;margin-left:8px;color:#000;}'
+      + '#print-content-holder .greeting{font-size:8.5pt;margin-top:8px;padding-left:2px;line-height:1.7;color:#000;}'
+      + '#print-content-holder .issuer{font-size:8.5pt;line-height:1.4;border:1px solid #000;background:#fff;padding:5px 8px;}'
       + '#print-content-holder .issuer .meta-table{width:100%;border-collapse:collapse;margin-bottom:4px;font-size:8.5pt;}'
-      + '#print-content-holder .issuer .meta-table td{padding:2px 5px;border-bottom:0.5px solid #dbeafe;}'
-      + '#print-content-holder .issuer .meta-table td.label{color:#2563eb;width:22mm;font-size:8pt;font-weight:600;}'
-      + '#print-content-holder .issuer .meta-table td.value{text-align:right;font-weight:600;color:#4b5563;}'
-      + '#print-content-holder .issuer-info{padding:4px 0 0;border-top:1px solid #93c5fd;}'
-      + '#print-content-holder .issuer-info .company{font-weight:700;font-size:10pt;color:#1e3a8a;margin-bottom:1px;}'
-      + '#print-content-holder .issuer-info .office{font-weight:600;font-size:9pt;color:#1e40af;margin-bottom:2px;}'
-      + '#print-content-holder .issuer-info .addr{font-size:8pt;color:#4b5563;line-height:1.4;margin:0;}'
-      + '#print-content-holder .issuer-info .addr.invoice-no{font-size:7.5pt;color:#2563eb;font-weight:600;margin-top:1px;}'
-      + '#print-content-holder .issuer-info .staff{font-size:8.5pt;margin-top:2px;padding-top:2px;color:#4b5563;display:flex;align-items:baseline;}'
-      + '#print-content-holder .issuer-info .staff:first-of-type{margin-top:3px;padding-top:3px;border-top:0.5px dashed #bfdbfe;}'
-      + '#print-content-holder .issuer-info .staff .staff-label{display:inline-block;width:2.9em;color:#4b5563;font-size:8pt;letter-spacing:0.3em;flex-shrink:0;}'
-      + '#print-content-holder .issuer-info .staff strong{color:#4b5563;font-weight:normal;}'
-      + '#print-content-holder .stamps{display:flex;justify-content:flex-end;gap:4mm;margin-top:4px;padding-top:4px;border-top:1px solid #dbeafe;}'
+      + '#print-content-holder .issuer .meta-table td{padding:2px 5px;border-bottom:1px dotted #000;}'
+      + '#print-content-holder .issuer .meta-table td.label{color:#000;background:#DDEEF9;width:22mm;font-size:8pt;font-weight:600;}'
+      + '#print-content-holder .issuer .meta-table td.value{text-align:right;font-weight:600;color:#000;}'
+      + '#print-content-holder .issuer-info{padding:4px 0 0;border-top:1px solid #000;}'
+      + '#print-content-holder .issuer-info .company{font-weight:700;font-size:10pt;color:#000;margin-bottom:1px;}'
+      + '#print-content-holder .issuer-info .office{font-weight:600;font-size:9pt;color:#000;margin-bottom:2px;}'
+      + '#print-content-holder .issuer-info .addr{font-size:8pt;color:#000;line-height:1.4;margin:0;}'
+      + '#print-content-holder .issuer-info .addr.invoice-no{font-size:7.5pt;color:#000;font-weight:600;margin-top:1px;}'
+      + '#print-content-holder .issuer-info .staff{font-size:8.5pt;margin-top:2px;padding-top:2px;color:#000;display:flex;align-items:baseline;}'
+      + '#print-content-holder .issuer-info .staff:first-of-type{margin-top:3px;padding-top:3px;border-top:1px dotted #000;}'
+      + '#print-content-holder .issuer-info .staff .staff-label{display:inline-block;width:2.9em;color:#000;font-size:8pt;letter-spacing:0.3em;flex-shrink:0;}'
+      + '#print-content-holder .issuer-info .staff strong{color:#000;font-weight:normal;}'
+      + '#print-content-holder .stamps{display:flex;justify-content:flex-end;gap:4mm;margin-top:4px;padding-top:4px;border-top:1px solid #000;}'
       + '#print-content-holder .stamp-box{text-align:center;}'
-      + '#print-content-holder .stamp-label{font-size:7pt;color:#3b82f6;font-weight:600;margin-bottom:2px;}'
-      + '#print-content-holder .stamp-square{width:15mm;height:15mm;border:1px solid #93c5fd;background:#fff;}'
-      + '#print-content-holder .items-table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:10pt;border:1px solid #bfdbfe;margin-top:4mm;}'
+      + '#print-content-holder .stamp-label{font-size:7pt;color:#000;font-weight:600;margin-bottom:2px;}'
+      + '#print-content-holder .stamp-square{width:15mm;height:15mm;border:1px solid #000;background:#fff;}'
+      + '#print-content-holder .items-table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:10pt;border:2px solid #000;margin-top:4mm;}'
       + '#print-content-holder .items-table thead{display:table-header-group;}'
       + '#print-content-holder .items-table tbody tr{page-break-inside:avoid;vertical-align:middle;}'
-      + '#print-content-holder .items-table th{background:#dbeafe;padding:4px 4px;text-align:left;border-bottom:1px solid #93c5fd;font-size:8pt;font-weight:600;color:#1e40af;vertical-align:middle;}'
+      + '#print-content-holder .items-table th{background:#DDEEF9;padding:4px 4px;text-align:left;border-bottom:2px solid #000;font-size:8pt;font-weight:600;color:#000;vertical-align:middle;}'
       + '#print-content-holder .items-table th .th-main{font-size:8pt;font-weight:600;line-height:1.15;}'
-      + '#print-content-holder .items-table th .th-sub{font-size:6.5pt;font-weight:500;color:#475569;line-height:1.1;margin-top:1px;}'
-      + '#print-content-holder .items-table th.oldh{background:#e2e8f0;color:#475569;}#print-content-holder .items-table th.newh{background:#dbeafe;color:#1e40af;}'
-      + '#print-content-holder .items-table td{padding:7px 8px;border-bottom:0.5px solid #dbeafe;vertical-align:middle;font-size:10pt;line-height:1.4;}'
-      + '#print-content-holder .items-table tbody tr:nth-child(even){background:#f8fbff;}'
+      + '#print-content-holder .items-table th .th-sub{font-size:6.5pt;font-weight:500;color:#000;line-height:1.1;margin-top:1px;}'
+      + '#print-content-holder .items-table td{padding:7px 8px;border-bottom:1px solid #000;vertical-align:middle;font-size:10pt;line-height:1.4;}'
       + '#print-content-holder .items-table td.pname{overflow-wrap:anywhere;word-break:break-word;}'
-      + '#print-content-holder .items-table td.pname .name{font-weight:normal;color:#111827;font-size:9.5pt;line-height:1.45;}'
-      + '#print-content-holder .items-table td.pname .memo{font-size:8.5pt;color:#1e40af;margin-top:2px;padding-left:4px;border-left:2px solid #93c5fd;line-height:1.4;}'
+      + '#print-content-holder .items-table td.pname .name{font-weight:normal;color:#000;font-size:9.5pt;line-height:1.45;}'
+      + '#print-content-holder .items-table td.pname .memo{font-size:8.5pt;color:#000;margin-top:2px;padding-left:4px;border-left:1px solid #000;line-height:1.4;}'
       + '#print-content-holder .items-table th.r,#print-content-holder .items-table td.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}'
       + '#print-content-holder .items-table td.r{font-size:8.5pt;padding-left:2px;padding-right:4px;}'
       + '#print-content-holder .items-table th.r .th-main,#print-content-holder .items-table th.r .th-sub{text-align:right;}'
-      + '#print-content-holder .items-table td.old{color:#475569;}'
-      + '#print-content-holder .items-table td.new{color:#111827;font-weight:600;background:#f0f7ff;}'
-      + '#print-content-holder .items-table td.upo{color:#475569;background:#f8fafc;font-size:9pt;}'
-      + '#print-content-holder .items-table td.upn{color:#1e40af;background:#eff6ff;font-weight:600;font-size:9pt;}'
+      + '#print-content-holder .items-table td.new{font-weight:600;}'
+      + '#print-content-holder .items-table td.upo{font-size:9pt;}'
+      + '#print-content-holder .items-table td.upn{font-weight:600;font-size:9pt;}'
       + '#print-content-holder .items-table td.up{color:#c0392b;font-weight:700;}#print-content-holder .items-table td.down{color:#15803d;font-weight:700;}'
-      + '#print-content-holder .bottom-remarks{margin-top:4mm;padding:8px 12px;border:1px solid #bfdbfe;background:#f8fbff;page-break-inside:avoid;}'
-      + '#print-content-holder .bottom-remarks .label{font-size:8pt;font-weight:600;color:#2563eb;margin-bottom:3px;}'
-      + '#print-content-holder .bottom-remarks .text{font-size:9pt;color:#374151;line-height:1.55;}'
+      + '#print-content-holder .bottom-remarks{margin-top:4mm;padding:8px 12px;border:2px solid #000;background:#fff;page-break-inside:avoid;}'
+      + '#print-content-holder .bottom-remarks .label{font-size:8pt;font-weight:600;color:#000;margin-bottom:3px;}'
+      + '#print-content-holder .bottom-remarks .text{font-size:9pt;color:#000;line-height:1.55;}'
       ) + '</style>'
       + '<div class="kaitei-doc"><div class="page">'
       + '<div class="doc-header">'
@@ -4968,7 +4997,7 @@ function App() {
       const warns = quoteKitWarnings(doc);
       // html2canvas は字の高さの位置（ベースライン）を、このページの body に一時的に置く 1px の <img> の位置で測る。このアプリの Tailwind の書式
       // （img { display:block }）だとその <img> が次の行に回り、PDF の字が下にずれて罫線に重なった。絵にしているあいだだけ、その <img> を行の中に戻す
-      // （提案書などのこれまでの PDF は変えないよう、ここだけ）
+      // （提案書・価格改定の PDF は、罫線を黒にしたとき（2026-12-02）に handlePrint の上の html2canvasBaseline で同じ直しを入れた）
       const h2c = (el, opt) => {
         const s = document.createElement('style');
         s.textContent = 'body > div > img[width="1"][height="1"] { display: inline; }';
@@ -4990,6 +5019,15 @@ function App() {
     document.body.appendChild(pageStyle);
   };
 
+  // 提案書・価格改定の PDF（html2canvas で絵にする）。御見積書の部品の PDF（printQuoteKit の h2c）と同じ直し：html2canvas は字の高さの位置を
+  // body に一時的に置く 1px の <img> で測るが、Tailwind の img { display:block } でその <img> が次の行に回り、字が下にずれる。
+  // 罫線を御見積書と同じ黒にしたら（2026-12-02）、ずれた字が罫線や印の枠に重なって目立ったので、絵にしているあいだだけ <img> を行の中に戻す
+  const html2canvasBaseline = (el, opt) => {
+    const s = document.createElement('style');
+    s.textContent = 'body > div > img[width="1"][height="1"] { display: inline; }';
+    document.head.appendChild(s);
+    return html2canvas(el, opt).then(c => { s.remove(); return c; }, e => { s.remove(); throw e; });
+  };
   const handlePrint = (mode = 'print') => {
     // 二重クリック防止は「直近800ms以内の再クリック」だけをはじく。
     // 以前は print-toolbar が残っていると恒久的に return していたため、
@@ -5015,7 +5053,7 @@ function App() {
         notify('PDFを生成しています…少々お待ちください');
         const fname = `価格改定_${(clientName || '見積').replace(/[\\/:*?"<>|]/g, '_')}_${proposalDate || new Date().toISOString().slice(0, 10)}.pdf`;
         requestAnimationFrame(() => setTimeout(() => {
-          html2canvas(holder, { scale: 2, useCORS: true, backgroundColor: '#ffffff', windowWidth: holder.scrollWidth, logging: false }).then(canvas => {
+          html2canvasBaseline(holder, { scale: 2, useCORS: true, backgroundColor: '#ffffff', windowWidth: holder.scrollWidth, logging: false }).then(canvas => {
             const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
             const pw = 210, ph = 297, iw = pw, ih = canvas.height * iw / canvas.width, data = canvas.toDataURL('image/jpeg', 0.92);
             let hl = ih, pos = 0; pdf.addImage(data, 'JPEG', 0, pos, iw, ih, undefined, 'FAST'); hl -= ph;
@@ -5189,6 +5227,53 @@ function App() {
         <div class="tax-row tax-row-total"><span class="tax-label">合計（税込）</span><span class="tax-value">¥${taxTotalIncl.toLocaleString()}</span></div>
       </div>` : '';
 
+    // 提案書の色合いを、御見積書（特定福祉用具の販売見積書＝会社の見積書の原本 mitsumori.xltx）と同じにする。
+    // ユーザーの指示「提案書・価格改定は色合いを変えてください。」（2026-12-02）。並び・字の大きさ・中身は変えず、色と罫線だけを下の青の配色の上から置きかえる。
+    // 題は紺の字（#1F3864）に薄い水色の帯（#DDEEF9）と紺の二重線、表の見出しの行・カテゴリの見出し・左の項目名は地 #DDEEF9 に黒い字、
+    // ほかの字と罫線は黒（表の外枠・見出しの下・合計の枠は 2px＝Excel の medium、行の間は 1px、条件・発行元の中の軽い区切りは点線）、しま模様なし、地は白。
+    // 赤字の行（!important）とマーカー（黄色）の行は上の書式のまま残る。Excel（XL_PAL_EST）と価格改定（buildKaiteiPrintHtml）も同じ色。
+    // 見積作成モードの御見積書を部品（taiyo-estimate.js）なしで出すときもこの HTML を通るので、そのときはこれまでの青のまま（estCss を足さない）
+    const estCss = appMode !== 'proposal' ? '' : `
+  #print-content-holder { color: #000; }
+  #print-content-holder .title { color: #1F3864; background: #DDEEF9; border-bottom: 3px double #1F3864; }
+  #print-content-holder .client { color: #000; border-bottom: 1px solid #000; }
+  #print-content-holder .client .suffix { color: #000; }
+  #print-content-holder .greeting { color: #000; }
+  #print-content-holder .issuer { border: 1px solid #000; background: #fff; }
+  #print-content-holder .issuer .meta-table td { border-bottom: 1px dotted #000; }
+  #print-content-holder .issuer .meta-table td.label { color: #000; background: #DDEEF9; }
+  #print-content-holder .issuer .meta-table td.value { color: #000; }
+  #print-content-holder .issuer-info { border-top: 1px solid #000; }
+  #print-content-holder .issuer-info .company, #print-content-holder .issuer-info .office, #print-content-holder .issuer-info .addr, #print-content-holder .issuer-info .addr.invoice-no { color: #000; }
+  #print-content-holder .issuer-info .staff, #print-content-holder .issuer-info .staff .staff-label, #print-content-holder .issuer-info .staff strong { color: #000; }
+  #print-content-holder .issuer-info .staff:first-of-type { border-top: 1px dotted #000; }
+  #print-content-holder .stamps { border-top: 1px solid #000; }
+  #print-content-holder .stamp-label { color: #000; }
+  #print-content-holder .stamp-square { border: 1px solid #000; }
+  #print-content-holder .terms-table-sm { border: 1px solid #000; }
+  #print-content-holder .terms-table-sm td { border-bottom: 1px dotted #000; }
+  #print-content-holder .terms-table-sm td.label { color: #000; background: #DDEEF9; }
+  #print-content-holder .terms-table-sm td.value { color: #000; }
+  #print-content-holder .group-title { color: #000; background: #DDEEF9; border: 2px solid #000; border-bottom: none; }
+  #print-content-holder .items-table { border: 2px solid #000; }
+  #print-content-holder .items-table th { background: #DDEEF9; color: #000; border-bottom: 2px solid #000; }
+  #print-content-holder .items-table td { border-bottom: 1px solid #000; }
+  #print-content-holder .items-table tbody tr:nth-child(even) { background: #fff; }
+  #print-content-holder .items-table td.pname .name { color: #000; }
+  #print-content-holder .items-table td.pname .memo { color: #000; border-left: 1px solid #000; }
+  #print-content-holder .items-table td.price.strong { color: #000; }
+  #print-content-holder .items-table td .unit { color: #000; }
+  #print-content-holder .items-table td.tax-cell, #print-content-holder .items-table td.tax-cell .tax-incl, #print-content-holder .items-table td.tax-cell .tax-nontax { color: #000; }
+  #print-content-holder .items-table td.unit-price { color: #000; }
+  #print-content-holder .group-subtotal { color: #000; background: #fff; border: 2px solid #000; border-top: none; }
+  #print-content-holder .tax-breakdown { border: 2px solid #000; background: #fff; }
+  #print-content-holder .tax-breakdown .tax-row { color: #000; border-bottom: 1px solid #000; }
+  #print-content-holder .tax-breakdown .tax-row-total { background: #fff; color: #000; }
+  #print-content-holder .grand-total { border: 2px solid #000; background: #fff; }
+  #print-content-holder .grand-total .label, #print-content-holder .grand-total .amount, #print-content-holder .grand-total .amount .suffix { color: #000; }
+  #print-content-holder .bottom-remarks { border: 2px solid #000; background: #fff; }
+  #print-content-holder .bottom-remarks-label, #print-content-holder .bottom-remarks-text { color: #000; }`;
+
     const html = `
 <style>
   @page { size: A4 portrait; margin: 12mm 10mm; }
@@ -5284,7 +5369,7 @@ function App() {
   #print-content-holder .grand-total .amount .suffix { font-size: 10pt; margin-left: 6px; color: #93c5fd; }
   #print-content-holder .bottom-remarks { margin-top: 4mm; padding: 8px 12px; border: 1px solid #bfdbfe; background: #f8fbff; page-break-inside: avoid; }
   #print-content-holder .bottom-remarks-label { font-size: 8pt; font-weight: 600; color: #2563eb; margin-bottom: 3px; }
-  #print-content-holder .bottom-remarks-text { font-size: 9pt; color: #1f2937; white-space: pre-wrap; line-height: 1.6; }
+  #print-content-holder .bottom-remarks-text { font-size: 9pt; color: #1f2937; white-space: pre-wrap; line-height: 1.6; }${estCss}
 </style>
 <div class="page">
   <div class="doc-header">
@@ -5352,7 +5437,8 @@ function App() {
         const cleanupPdf = () => { try { holder.remove(); } catch {} };
         // フォント描画の安定化のため次フレームまで待つ
         requestAnimationFrame(() => setTimeout(() => {
-          html2canvas(pageEl, { scale: 2, useCORS: true, backgroundColor: '#ffffff', windowWidth: pageEl.scrollWidth, logging: false }).then(canvas => {
+          // 提案書だけ字の位置の直しを入れる（部品なしの御見積書の PDF はこれまでのまま）
+          (appMode === 'proposal' ? html2canvasBaseline : html2canvas)(pageEl, { scale: 2, useCORS: true, backgroundColor: '#ffffff', windowWidth: pageEl.scrollWidth, logging: false }).then(canvas => {
             const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
             const pageW = 210, pageH = 297;
             // 印刷（@page margin:12mm 10mm ＋ .page max-width:180mm 中央寄せ）と
@@ -5491,13 +5577,16 @@ function App() {
     ws.setCols(L.cols);
     const spanMm = (c1, c2) => L.cols.slice(c1, c2 + 1).reduce((s, w) => s + w, 0);
     const F = xlMincho;
-    const BL = 'thin:' + XL_C.line, BL3 = 'thin:' + XL_C.line3;
+    // 色：提案書は御見積書と同じ色合い（XL_PAL_EST）。部品なしで出す見積作成モードの御見積書はこれまでの青（XL_PAL_BLUE）のまま
+    const P = isProposal ? XL_PAL_EST : XL_PAL_BLUE;
+    const BL = P.table, BL3 = P.row;
     // --- 頭（題名・宛名・挨拶・条件／発行元・印影欄） ---
     const leftW = spanMm(0, L.leftEnd);
     const suffix = clientHonorific || '御中';
     let r = xlDocHeader(book, ws, L, {
+      pal: P,
       title: proposalTitle || '御見積書',
-      client: [{ t: (clientName || '　') + (clientName2 ? '\n' + clientName2 : '') + ' ', font: F({ sz: 15, color: XL_C.ink2 }) }, { t: suffix, font: F({ sz: 10.5, color: XL_C.blue3 }) }],
+      client: [{ t: (clientName || '　') + (clientName2 ? '\n' + clientName2 : '') + ' ', font: F({ sz: 15, color: P.ink2 }) }, { t: suffix, font: F({ sz: 10.5, color: P.suffix }) }],
       clientLines: xlLineCount(clientName || '　', leftW, 15) + (clientName2 ? xlLineCount(clientName2 + ' ' + suffix, leftW, 15) : 0),
       greeting: '下記の通り、お見積り申し上げます。\nご検討のほど、よろしくお願い申し上げます。',
       meta: [['見積番号', proposalNumber || '—'], ['発行日', displayDate || '—']],
@@ -5518,11 +5607,11 @@ function App() {
     groupsX.forEach(group => {
       const hasTitle = !!(group.title && group.title.trim());
       if (hasTitle) {
-        ws.box(r, 0, r, L.last, group.title, { font: F({ sz: 10.5, b: true, color: XL_C.navy }), fill: XL_C.tint2, border: { l: BL, r: BL, t: BL }, align: { v: 'center', indent: 1 } });
+        ws.box(r, 0, r, L.last, group.title, { font: F({ sz: 10.5, b: true, color: P.strong }), fill: P.groupFill, border: { l: BL, r: BL, t: BL }, align: { v: 'center', indent: 1 } });
         ws.height(r, 22); r++;
       }
-      const headBorder = (c1, c2) => ({ l: c1 === 0 ? BL : undefined, r: c2 === L.last ? BL : undefined, t: hasTitle ? undefined : BL, b: 'thin:' + XL_C.blue4 });
-      const headStyle = (c1, c2, h) => ({ font: F({ sz: 8.5, b: true, color: XL_C.navy2 }), fill: XL_C.head, border: headBorder(c1, c2), align: { h, v: 'center', indent: 1 } });
+      const headBorder = (c1, c2) => ({ l: c1 === 0 ? BL : undefined, r: c2 === L.last ? BL : undefined, t: hasTitle ? P.groupHeadRule : BL, b: P.headRule });
+      const headStyle = (c1, c2, h) => ({ font: F({ sz: 8.5, b: true, color: P.strong2 }), fill: P.headFill, border: headBorder(c1, c2), align: { h, v: 'center', indent: 1 } });
       ws.box(r, 0, r, nameEnd, '品目', headStyle(0, nameEnd));
       const heads = { vol: isProposal ? getUnitHeaderLabel(group.unit) : '数量', cs: 'ケース入数', price: '単価', amt: '金額', tax: '消費税', up: `${baseLabelOf(group)}単価` };
       numDefs.forEach(d => ws.box(r, col[d.key], r, col[d.key], heads[d.key], headStyle(col[d.key], col[d.key], 'right')));
@@ -5532,7 +5621,7 @@ function App() {
       group.items.forEach((item, idx) => {
         const lastRow = idx === group.items.length - 1;
         const hl = !!item.isHighlighted, red = !!item.isRedText;
-        const fill = hl ? XL_C.hl : (idx % 2 === 1 ? XL_C.zebra : undefined);
+        const fill = hl ? XL_C.hl : (idx % 2 === 1 ? P.zebra : undefined);
         const strong = hl ? (red ? XL_C.red2 : XL_C.hlInk) : null; // マーカー行の数値（太字）
         const redInk = red ? (hl ? XL_C.red2 : XL_C.red) : null;
         const bd = (c) => ({ l: c === 0 ? BL : undefined, r: c === L.last ? BL : undefined, b: lastRow ? BL : BL3 });
@@ -5541,44 +5630,44 @@ function App() {
         // 品目（＋備考メモ）
         const memo = item.memo && String(item.memo).trim().replace(/\s*\n\s*/g, ' '); // 印刷と同じく改行は空白に
         const nameW = spanMm(0, nameEnd);
-        const nameFont = F({ sz: 10, color: red ? XL_C.red : XL_C.ink2 });
-        const nameVal = memo ? { rich: [{ t: String(item.name || ''), font: nameFont }, { t: '\n' + memo, font: F({ sz: 8.5, b: hl, color: red ? XL_C.red : XL_C.navy2 }) }] } : String(item.name || '');
+        const nameFont = F({ sz: 10, color: red ? XL_C.red : P.ink2 });
+        const nameVal = memo ? { rich: [{ t: String(item.name || ''), font: nameFont }, { t: '\n' + memo, font: F({ sz: 8.5, b: hl, color: red ? XL_C.red : P.strong2 }) }] } : String(item.name || '');
         ws.box(r, 0, r, nameEnd, nameVal, { font: nameFont, fill, border: { l: BL, b: lastRow ? BL : BL3 }, align: { v: 'center', wrap: true, indent: 1 } });
         ws.height(r, Math.max(25, 11 + xlLineCount(item.name || '', nameW, 10) * 14 + (memo ? xlLineCount(memo, nameW, 8.5) * 12 : 0)));
         // 数量（提案書は容量＋単位、ケース入数）
         const vol = numOrText(item.volume);
         const unit = isProposal && showUnit ? unitOf(group, item) : '';
-        put('vol', vol, 10, strong || redInk || XL_C.ink, hl, (typeof vol === 'number' && vol % 1 !== 0 ? '#,##0.0' : '#,##0') + (unit ? `" ${unit}"` : ''));
+        put('vol', vol, 10, strong || redInk || P.ink, hl, (typeof vol === 'number' && vol % 1 !== 0 ? '#,##0.0' : '#,##0') + (unit ? `" ${unit}"` : ''));
         const cs = isProposal && showCaseMode ? numOrText(item.packSize) : null;
-        if (isProposal && showCaseMode) put('cs', cs, 10, strong || redInk || XL_C.ink, hl, xlDecimals(cs) ? '#,##0.' + '0'.repeat(xlDecimals(cs)) : '#,##0');
+        if (isProposal && showCaseMode) put('cs', cs, 10, strong || redInk || P.ink, hl, xlDecimals(cs) ? '#,##0.' + '0'.repeat(xlDecimals(cs)) : '#,##0');
         // 単価・金額（金額＝数量（提案書はケース入数）×単価の式）
         const price = Number(item.price) || 0;
-        put('price', price, 10, redInk || XL_C.ink, false, xlYenFmt(price));
+        put('price', price, 10, redInk || P.ink, false, xlYenFmt(price));
         const amt = factorOf(item) * price;
         const factorCell = isProposal ? (showCaseMode ? { ref: ref('cs'), v: cs } : null) : { ref: ref('vol'), v: vol };
         const amtF = factorCell
           ? `${typeof factorCell.v === 'string' ? `N(${factorCell.ref})` : factorCell.ref}*${ref('price')}`
           : (factorOf(item) === 1 ? ref('price') : `${ref('price')}*${factorOf(item)}`);
-        put('amt', { f: amtF, v: amt }, 10, strong || redInk || XL_C.ink, hl, xlYenFmt(amt));
+        put('amt', { f: amtF, v: amt }, 10, strong || redInk || P.ink, hl, xlYenFmt(amt));
         taxItems.push({ ref: ref('amt'), amt, mode: (item.taxMode && item.taxMode !== '') ? item.taxMode : taxMode });
         // 消費税（税抜＝10%、税込＝「内¥」、非課税）
         if (showTaxCol) {
           const tm = item.taxMode || 'exclusive';
           const a = ref('amt');
-          if (tm === 'nontax') put('tax', '非課税', 8.5, XL_C.mute, false, undefined, { i: true });
+          if (tm === 'nontax') put('tax', '非課税', 8.5, P.mute, false, undefined, { i: true });
           else if (tm === 'inclusive') {
             const v = amt > 0 ? amt - Math.round(amt / 1.1) : 0;
-            put('tax', { f: `IF(${a}>0,${a}-ROUND(${a}/1.1,0),0)`, v }, 8.5, XL_C.mute, false, xlYenFmt(v, { prefix: '内' }));
+            put('tax', { f: `IF(${a}>0,${a}-ROUND(${a}/1.1,0),0)`, v }, 8.5, P.mute, false, xlYenFmt(v, { prefix: '内' }));
           } else {
             const v = amt > 0 ? Math.round(amt * 0.1) : 0;
-            put('tax', { f: `IF(${a}>0,ROUND(${a}*0.1,0),0)`, v }, 9, strong || redInk || XL_C.slate, hl, xlYenFmt(v));
+            put('tax', { f: `IF(${a}>0,ROUND(${a}*0.1,0),0)`, v }, 9, strong || redInk || P.tax, hl, xlYenFmt(v));
           }
         }
         // ○○単価（単価÷容量×基準量。小数1桁）
         if (showUpCol) {
           const up = Number(item.unitPrice || 0);
           const scale = Number(group.baseScale) || 1;
-          put('up', { f: `IF(N(${ref('vol')})>0,ROUND(${ref('price')}/${ref('vol')}*${scale},1),0)`, v: up }, 9, strong || redInk || XL_C.gray, hl, xlYenFmt(up, { decimals: up % 1 === 0 ? 0 : 1 }));
+          put('up', { f: `IF(N(${ref('vol')})>0,ROUND(${ref('price')}/${ref('vol')}*${scale},1),0)`, v: up }, 9, strong || redInk || P.upInk, hl, xlYenFmt(up, { decimals: up % 1 === 0 ? 0 : 1 }));
         }
         r++;
       });
@@ -5587,8 +5676,8 @@ function App() {
       if (showGrandTotal && group.subtotal > 0) {
         const sub = group.items.reduce((s, it) => s + factorOf(it) * (Number(it.price) || 0), 0);
         const aC = L.last - 1;
-        ws.box(r, 0, r, aC - 1, '小計：', { font: F({ sz: 9, color: XL_C.navy }), fill: XL_C.zebra, border: { l: BL, b: BL }, align: { h: 'right', v: 'center' } });
-        ws.box(r, aC, r, L.last, { f: group.items.length ? `SUM(${xlRange(first, col.amt, r - 1, col.amt)})` : '0', v: sub }, { font: F({ sz: 11, b: true, color: XL_C.navy }), fill: XL_C.zebra, fmt: xlYenFmt(sub), border: { r: BL, b: BL }, align: { h: 'right', v: 'center', indent: 1, shrink: true } });
+        ws.box(r, 0, r, aC - 1, '小計：', { font: F({ sz: 9, color: P.strong }), fill: P.zebra, border: { l: BL, b: BL }, align: { h: 'right', v: 'center' } });
+        ws.box(r, aC, r, L.last, { f: group.items.length ? `SUM(${xlRange(first, col.amt, r - 1, col.amt)})` : '0', v: sub }, { font: F({ sz: 11, b: true, color: P.strong }), fill: P.zebra, fmt: xlYenFmt(sub), border: { r: BL, b: BL }, align: { h: 'right', v: 'center', indent: 1, shrink: true } });
         ws.height(r, 22); r++;
       }
       ws.height(r, 20); r++;
@@ -5602,7 +5691,7 @@ function App() {
       const inclTerms = taxItems.filter(t => t.mode === 'inclusive').map(t => `(${t.ref}-${xlRoundF(`${t.ref}/1.1`, t.amt / 1.1)})`);
       const vC = L.last - 1;
       let lC = vC - 1; while (lC > L.firstNum && spanMm(lC, vC - 1) < 34) lC--;
-      const B2 = 'thin:CBD5E1', B3 = 'thin:E2E8F0';
+      const B2 = P.sumBox, B3 = P.sumRow;
       const taxRow = r + 1, totRow = r + 2;
       const taxF = [...exclTerms, ...inclTerms].join('+') || '0';
       const totF = sumAmtF + (exclTerms.length ? '+' + exclTerms.join('+') : '');
@@ -5612,8 +5701,8 @@ function App() {
         ['合計（税込）', { f: totF.length < 8000 ? totF : null, v: taxTotalIncl }, true],
       ];
       rowsDef.forEach(([label, val, isTot], i) => {
-        const fill = isTot ? XL_C.tint2 : 'F8FAFC';
-        const font = F({ sz: isTot ? 11 : 10, b: isTot, color: isTot ? XL_C.navy : XL_C.ink });
+        const fill = isTot ? P.totalFill : P.sumFill;
+        const font = F({ sz: isTot ? 11 : 10, b: isTot, color: isTot ? P.strong : P.ink });
         const bot = i === 2 ? B2 : B3;
         ws.box(r, lC, r, vC - 1, label, { font, fill, border: { l: B2, t: i === 0 ? B2 : undefined, b: bot }, align: { v: 'center', indent: 1 } });
         ws.box(r, vC, r, L.last, val.f ? val : val.v, { font, fill, fmt: xlYenFmt(val.v), border: { r: B2, t: i === 0 ? B2 : undefined, b: bot }, align: { h: 'right', v: 'center', indent: 1, shrink: true } });
@@ -5626,17 +5715,17 @@ function App() {
     if (totalRow >= 0) {
       const totalSuffix = totalIsTaxIncl ? '（税込）' : getTotalSuffix();
       let ac = L.last; while (ac > 1 && spanMm(ac, L.last) < 56) ac--;
-      const BT = 'medium:' + XL_C.blue3;
-      ws.box(totalRow, 0, totalRow, ac - 1, xlSpaced('御見積金額') + '　' + xlSpaced('合計' + totalSuffix), { font: F({ sz: 12, b: true, color: XL_C.navy }), fill: XL_C.tint2, border: { l: BT, t: BT, b: BT }, align: { v: 'center', indent: 1 } });
+      const BT = P.totalRule;
+      ws.box(totalRow, 0, totalRow, ac - 1, xlSpaced('御見積金額') + '　' + xlSpaced('合計' + totalSuffix), { font: F({ sz: 12, b: true, color: P.strong }), fill: P.totalFill, border: { l: BT, t: BT, b: BT }, align: { v: 'center', indent: 1 } });
       const v = totalIsTaxIncl ? taxTotalIncl : cachedAmtSum;
       const n = '#,##0' + (xlDecimals(v) ? '.' + '0'.repeat(xlDecimals(v)) : '');
-      ws.box(totalRow, ac, totalRow, L.last, { f: totalIsTaxIncl && taxTotalRef ? taxTotalRef : sumAmtF, v }, { font: F({ sz: 19, b: true, color: XL_C.navy }), fill: XL_C.tint2, fmt: `"¥"${n}"―";"¥"-${n}"―"`, border: { r: BT, t: BT, b: BT }, align: { h: 'right', v: 'center', indent: 1, shrink: true } });
+      ws.box(totalRow, ac, totalRow, L.last, { f: totalIsTaxIncl && taxTotalRef ? taxTotalRef : sumAmtF, v }, { font: F({ sz: 19, b: true, color: P.strong }), fill: P.totalFill, fmt: `"¥"${n}"―";"¥"-${n}"―"`, border: { r: BT, t: BT, b: BT }, align: { h: 'right', v: 'center', indent: 1, shrink: true } });
     }
     // --- 備考 ---
     if (bottomRemarks) {
-      ws.box(r, 0, r, L.last, '備考', { font: F({ sz: 8, b: true, color: XL_C.blue }), fill: XL_C.zebra, border: { l: BL, r: BL, t: BL }, align: { v: 'bottom', indent: 1 } });
+      ws.box(r, 0, r, L.last, '備考', { font: F({ sz: 8, b: true, color: P.label }), fill: P.zebra, border: { l: BL, r: BL, t: BL }, align: { v: 'bottom', indent: 1 } });
       ws.height(r, 17); r++;
-      ws.box(r, 0, r, L.last, bottomRemarks, { font: F({ sz: 9, color: XL_C.ink }), fill: XL_C.zebra, border: { l: BL, r: BL, b: BL }, align: { v: 'top', wrap: true, indent: 1 } });
+      ws.box(r, 0, r, L.last, bottomRemarks, { font: F({ sz: 9, color: P.ink }), fill: P.zebra, border: { l: BL, r: BL, b: BL }, align: { v: 'top', wrap: true, indent: 1 } });
       ws.height(r, xlLineCount(bottomRemarks, spanMm(0, L.last) - 4, 9) * 14 + 8); r++;
     }
     ws.page.printArea = [0, 0, r - 1, L.last];
@@ -5672,7 +5761,9 @@ function App() {
     const spanMm = (c1, c2) => L.cols.slice(c1, c2 + 1).reduce((s, w) => s + w, 0);
     // 字の大きさを KAITEI_K 倍にして書く（宛名だけは kaiteiClientFitK で決めた大きさをそのまま使うので xlMincho で）
     const F = (o) => xlMincho(o && o.sz ? Object.assign({}, o, { sz: kz(o.sz) }) : o);
-    const BL = 'thin:' + XL_C.line, BL3 = 'thin:' + XL_C.line3;
+    // 色は御見積書と同じ色合い（XL_PAL_EST。印刷の buildKaiteiPrintHtml と同じ）。値上がり（赤）・値下がり（緑）だけは XL_C の色のまま
+    const P = XL_PAL_EST;
+    const BL = P.table, BL3 = P.row;
     const oi = officeInfo || {};
     const client = [clientName, clientName2].filter(s => s && s.trim()).join('　') || '';
     const dateStr = proposalDateText || (proposalDate ? String(proposalDate).replace(/-/g, '/') : '');
@@ -5684,9 +5775,10 @@ function App() {
     const clientFit = kaiteiClientFitK([clientName, clientName2], honor, Math.min(KAITEI_LEFT_MM, leftW));
     const clientText = clientFit.lines.join('\n');
     let r = xlDocHeader(book, ws, L, {
+      pal: P,
       title,
       k: K,
-      client: [{ t: clientText + ' ', font: xlMincho({ sz: clientFit.pt, color: XL_C.ink2 }) }, { t: honor, font: xlMincho({ sz: clientFit.suffixPt, color: XL_C.blue3 }) }],
+      client: [{ t: clientText + ' ', font: xlMincho({ sz: clientFit.pt, color: P.ink2 }) }, { t: honor, font: xlMincho({ sz: clientFit.suffixPt, color: P.suffix }) }],
       clientLines: xlLineCount(clientText + ' ' + honor, leftW, clientFit.pt),
       greeting: 'いつもお世話になっております。下記の通り、価格改定のご案内をお送りいたします。ご確認のほどよろしくお願いいたします。',
       meta: [['発行日', dateStr || '—']],
@@ -5694,41 +5786,38 @@ function App() {
       issuer: { company: oi.companyName || '太陽シルバーサービス㈱', office: oi.officeName || '', postal: oi.postal || '', address: oi.address || '', phone: oi.phone || '', fax: oi.fax || '', invoice: oi.invoiceNumber || 'T1290001044462', manager: oi.manager || '', staff: oi.staffName || '' },
     });
     ws.height(r, 12 * K); r++;
-    // 見出し（○○単価は2段：改定前／100ml単価）
+    // 見出し（○○単価は2段：改定前／100ml単価）。改定前・改定後の列も、御見積書の見出しと同じ地 DDEEF9・黒い字（以前は改定前が灰色・改定後が青）
     const headRow = r;
-    const headFill = { old: 'E2E8F0', new: XL_C.head };
-    const headInk = { old: XL_C.slate, new: XL_C.navy2 };
-    const hb = (c) => ({ l: c === 0 ? BL : undefined, r: c === L.last ? BL : undefined, t: BL, b: 'thin:' + XL_C.blue4 });
-    ws.box(r, 0, r, nameEnd, '商品名', { font: F({ sz: 8, b: true, color: XL_C.navy2 }), fill: XL_C.head, border: hb(0), align: { v: 'center', indent: 1 } });
+    const hb = (c) => ({ l: c === 0 ? BL : undefined, r: c === L.last ? BL : undefined, t: BL, b: P.headRule });
+    ws.box(r, 0, r, nameEnd, '商品名', { font: F({ sz: 8, b: true, color: P.strong2 }), fill: P.headFill, border: hb(0), align: { v: 'center', indent: 1 } });
     defs.forEach(d => {
-      const ink = headInk[d.kind] || XL_C.navy2;
-      const v = d.head[1] ? { rich: [{ t: d.head[0] + '\n', font: F({ sz: 8, b: true, color: ink }) }, { t: d.head[1], font: F({ sz: 6.5, color: XL_C.slate }) }] } : d.head[0];
-      ws.box(r, col[d.key], r, col[d.key], v, { font: F({ sz: 8, b: true, color: ink }), fill: headFill[d.kind] || XL_C.head, border: hb(col[d.key]), align: { h: 'right', v: 'center', wrap: !!d.head[1] } });
+      const v = d.head[1] ? { rich: [{ t: d.head[0] + '\n', font: F({ sz: 8, b: true, color: P.strong2 }) }, { t: d.head[1], font: F({ sz: 6.5, color: P.sub }) }] } : d.head[0];
+      ws.box(r, col[d.key], r, col[d.key], v, { font: F({ sz: 8, b: true, color: P.strong2 }), fill: P.headFill, border: hb(col[d.key]), align: { h: 'right', v: 'center', wrap: !!d.head[1] } });
     });
     ws.height(r, (showUnitCols ? 25 : 17) * K); r++;
     const first = r;
     if (!rows.length) { ws.box(r, 0, r, L.last, '商品が入力されていません', { font: F({ sz: 10, color: '999999' }), border: { l: BL, r: BL, b: BL }, align: { h: 'center', v: 'center' } }); ws.height(r, 40 * K); r++; }
     rows.forEach(({ it, po, pn, vol, bScale, upo, upn, useUnitForDiff, baseOld, d, rate }, idx) => {
       const lastRow = idx === rows.length - 1;
-      const zebra = idx % 2 === 1 ? XL_C.zebra : undefined;
       const bd = (c) => ({ l: c === 0 ? BL : undefined, r: c === L.last ? BL : undefined, b: lastRow ? BL : BL3 });
       const ref = (key) => xlRef(r, col[key]);
-      const put = (key, v, o) => ws.box(r, col[key], r, col[key], v, { font: F({ sz: o.sz || 8.5, b: !!o.b, color: o.color || XL_C.ink }), fill: o.fill || zebra, fmt: o.fmt, border: bd(col[key]), align: { h: 'right', v: 'center', shrink: true } });
+      const put = (key, v, o) => ws.box(r, col[key], r, col[key], v, { font: F({ sz: o.sz || 8.5, b: !!o.b, color: P.ink }), fmt: o.fmt, border: bd(col[key]), align: { h: 'right', v: 'center', shrink: true } });
       const memo = it.memo ? String(it.memo).replace(/\s*\n\s*/g, ' ') : ''; // 印刷と同じく改行は空白に
       const nameW = spanMm(0, nameEnd);
-      const nameFont = F({ sz: 9.5, color: XL_C.ink2 });
-      ws.box(r, 0, r, nameEnd, memo ? { rich: [{ t: String(it.name || ''), font: nameFont }, { t: '\n' + memo, font: F({ sz: 8.5, color: XL_C.navy2 }) }] } : String(it.name || ''), { font: nameFont, fill: zebra, border: bd(0), align: { v: 'center', wrap: true, indent: 1 } });
+      const nameFont = F({ sz: 9.5, color: P.ink2 });
+      ws.box(r, 0, r, nameEnd, memo ? { rich: [{ t: String(it.name || ''), font: nameFont }, { t: '\n' + memo, font: F({ sz: 8.5, color: P.strong2 }) }] } : String(it.name || ''), { font: nameFont, border: bd(0), align: { v: 'center', wrap: true, indent: 1 } });
       ws.height(r, Math.max(24 * K, 11 * K + xlLineCount(it.name || '', nameW, kz(9.5)) * 13.5 * K + (memo ? xlLineCount(memo, nameW, kz(8.5)) * 12 * K : 0)));
-      put('po', po, { color: XL_C.slate, fmt: xlYenFmt(po, { decimals: 0, zero: '−' }) });
-      put('pn', pn, { b: true, color: XL_C.ink2, fill: XL_C.tint, fmt: xlYenFmt(pn, { decimals: 0, zero: '−' }) });
+      // 改定後は太字（以前の改定前の灰色の字・改定後の青い地はやめて、御見積書と同じ白地に黒い字）
+      put('po', po, { fmt: xlYenFmt(po, { decimals: 0, zero: '−' }) });
+      put('pn', pn, { b: true, fmt: xlYenFmt(pn, { decimals: 0, zero: '−' }) });
       if (showUnitCols) {
         const upF = (key) => (vol > 0 ? { f: `${ref(key)}/${vol}*${bScale}`, v: key === 'po' ? upo : upn } : 0);
-        put('upo', upF('po'), { sz: 9, color: XL_C.slate, fill: 'F8FAFC', fmt: xlYenFmt(upo, { decimals: xlDecimals(upo, 2), zero: '−' }) });
-        put('upn', upF('pn'), { sz: 9, b: true, color: XL_C.navy2, fill: XL_C.tint2, fmt: xlYenFmt(upn, { decimals: xlDecimals(upn, 2), zero: '−' }) });
+        put('upo', upF('po'), { sz: 9, fmt: xlYenFmt(upo, { decimals: xlDecimals(upo, 2), zero: '−' }) });
+        put('upn', upF('pn'), { sz: 9, b: true, fmt: xlYenFmt(upn, { decimals: xlDecimals(upn, 2), zero: '−' }) });
       }
       const [oRef, nRef] = useUnitForDiff ? [ref('upo'), ref('upn')] : [ref('po'), ref('pn')];
-      put('d', { f: `${nRef}-${oRef}`, v: d }, { b: true, color: XL_C.ink, fmt: xlDiffFmt(useUnitForDiff ? xlDecimals(d, 2) : 0) });
-      if (showRate) put('rate', { f: `IF(${oRef}>0,(${nRef}-${oRef})/${oRef},"−")`, v: baseOld > 0 ? rate / 100 : '−' }, { b: true, color: XL_C.ink, fmt: '+0.0%;-0.0%;+0.0%' });
+      put('d', { f: `${nRef}-${oRef}`, v: d }, { b: true, fmt: xlDiffFmt(useUnitForDiff ? xlDecimals(d, 2) : 0) });
+      if (showRate) put('rate', { f: `IF(${oRef}>0,(${nRef}-${oRef})/${oRef},"−")`, v: baseOld > 0 ? rate / 100 : '−' }, { b: true, fmt: '+0.0%;-0.0%;+0.0%' });
       r++;
     });
     // 値上がり（赤）・値下がり（緑）：数値を直しても色が追従するよう条件付き書式で
@@ -5741,9 +5830,9 @@ function App() {
     }
     if (bottomRemarks && bottomRemarks.trim()) {
       ws.height(r, 12 * K); r++;
-      ws.box(r, 0, r, L.last, '備考', { font: F({ sz: 8, b: true, color: XL_C.blue }), fill: XL_C.zebra, border: { l: BL, r: BL, t: BL }, align: { v: 'bottom', indent: 1 } });
+      ws.box(r, 0, r, L.last, '備考', { font: F({ sz: 8, b: true, color: P.label }), border: { l: BL, r: BL, t: BL }, align: { v: 'bottom', indent: 1 } });
       ws.height(r, 17 * K); r++;
-      ws.box(r, 0, r, L.last, bottomRemarks, { font: F({ sz: 9, color: XL_C.sub2 }), fill: XL_C.zebra, border: { l: BL, r: BL, b: BL }, align: { v: 'top', wrap: true, indent: 1 } });
+      ws.box(r, 0, r, L.last, bottomRemarks, { font: F({ sz: 9, color: P.sub2 }), border: { l: BL, r: BL, b: BL }, align: { v: 'top', wrap: true, indent: 1 } });
       ws.height(r, xlLineCount(bottomRemarks, spanMm(0, L.last) - 4, kz(9)) * 14 * K + 8); r++;
     }
     ws.page.printArea = [0, 0, r - 1, L.last];

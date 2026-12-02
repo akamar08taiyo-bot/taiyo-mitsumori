@@ -30,7 +30,7 @@
 - 書式：`{font, fill:'RRGGBB', border:{l:'thin:RRGGBB', …}, align:{h, v, wrap, indent, shrink}, fmt}`。同じ書式は使い回す（styles の intern）。
 - workbook に `fullCalcOnLoad="1"`、シートに `showGridLines="0"`、定義名 Print_Area／Print_Titles。
 - 補助：`xlColWidth`（mm → Excel の列幅。数字の幅 `XL_MDW=10`px）・`XL_ASCII_EM`／`xlTextEm`（BIZ UDP明朝の実測の字幅）・`xlLineCount`（折り返しの行数。使える幅は (w−4)×0.93）・
-  `xlFitMm`・`xlRoundF`（JS の Math.round と同じ丸め。負の数は `INT(x+0.5)`）・`xlYenFmt`・`xlDiffFmt`・`xlDecimals`・`xlSpaced`／`xlTitle`（字間）・`XL_C`（印刷と同じ配色）・
+  `xlFitMm`・`xlRoundF`（JS の Math.round と同じ丸め。負の数は `INT(x+0.5)`）・`xlYenFmt`・`xlDiffFmt`・`xlDecimals`・`xlSpaced`／`xlTitle`（字間）・`XL_C`（印刷と同じ配色）・`XL_PAL_EST`／`XL_PAL_BLUE`（帳票の色を役目ごとに。提案書・価格改定は御見積書と同じ色合いの EST、部品なしで出す御見積書はこれまでの青の BLUE。xlDocHeader は `h.pal`）・
   `xlDocColumns`（品名は数値列の手前まで結合、発行元ボックスは右の数値列に重ねる）・`xlDocHeader`（題名・宛名・挨拶・条件・発行元ボックス・所長印と担当印の 15mm 角）・
   `xlBarChartXml`・`xlPieChartXml`・`xlDownload`・`xlFileName`。
 
