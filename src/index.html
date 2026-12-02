@@ -2102,22 +2102,11 @@ function App() {
 
   const getSyncKey = () => {
     if (!loginInfo) return null;
-    const { officeCode, userName } = loginInfo;
-    const key = `${officeCode}__${userName}`;
-    let hash = loginInfo.passwordHash;
-    if (!hash) {
-      const users = loadStorage(STORAGE_KEYS.USERS, []);
-      hash = users.find(x => x.key === key)?.hash;
-    }
-    if (!hash) return null;
-    // セルフヒール：USERS にエントリがなければ自動補完（共有 from.hash の取得などが安定）
-    try {
-      const users = loadStorage(STORAGE_KEYS.USERS, []);
-      if (!users.find(x => x.key === key)) {
-        saveStorage(STORAGE_KEYS.USERS, [...users, { key, officeCode, name: userName, hash, createdAt: Date.now(), _recovered: true }]);
-      }
-    } catch {}
-    return simpleHash(`${officeCode}__${userName}__${hash}`);
+    // 自分の見積の同期の置き場所は、その人の Google アカウントだけのもの（users/<アカウント>。ルールで本人しか読み書きできない）。
+    // ユーザーの指示「見積・提案書アプリも各営業員が保管するもの」（2026-12-02）。前は営業所・名前・パスワードから作った名前で、場所が分かれば読めた。
+    // クラウドは承認された Google のログインのあいだだけ動く（cloudSyncEnabled）ので、ここに来るときはログインしている
+    if (firebaseAuth && firebaseAuth.currentUser && isGoogleUser(firebaseAuth.currentUser)) return firebaseAuth.currentUser.uid;
+    return null;
   };
   // 旧 loginInfo (passwordHash なし) を自動マイグレーション
   useEffect(() => {

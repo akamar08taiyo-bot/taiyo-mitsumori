@@ -16,9 +16,9 @@
       }
     },
     "users": {
-      "$syncKey": {
-        ".read": "(auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && root.child('members').child(auth.token.email.replace('.', ',')).child('office').exists())",
-        ".write": "(auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && root.child('members').child(auth.token.email.replace('.', ',')).child('office').exists())",
+      "$uid": {
+        ".read": "(auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && root.child('members').child(auth.token.email.replace('.', ',')).child('office').exists()) && auth.uid === $uid",
+        ".write": "(auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && root.child('members').child(auth.token.email.replace('.', ',')).child('office').exists()) && auth.uid === $uid",
         "data": {
           ".validate": "newData.isString() || newData.hasChildren()"
         },
