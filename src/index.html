@@ -136,7 +136,8 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { initializeApp } from 'firebase/app';
 import { getDatabase, ref as dbRef, onValue, set as dbSet, get as dbGet, off as dbOff, onDisconnect, update as dbUpdate } from 'firebase/database';
-import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getApps } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import {
   Trash2, TrendingDown, Plus, Calculator, FileText, BarChart3,
   X as MultiplyIcon, PackagePlus, Percent, LayoutTemplate, ArrowUpDown,
@@ -154,8 +155,22 @@ import { zipSync, strToU8 } from 'fflate';
 const X = CloseIcon;
 
 // === Firebase 初期化（失敗してもアプリは起動できるようガード） ===
-// プロジェクト: taiyo-mitsumori-03724 (永久無料 Spark プラン)
+// 2026-12-02 から、受注残・進捗管理・申請書・見積書作成と同じ Firebase（jyutyu-fc9f9）の Realtime Database を使う。
+// ログインは Google アカウント（同じサイト・同じ Firebase なので、どのアプリで一度ログインしても使える）。
+// クラウド（同期・営業所共有・送信・在席）を使えるのは、管理者が承認した人（members/<メール>）だけで、
+// 営業所の共有はその人の営業所のものだけ（Realtime Database のルール database.rules.json が確かめる）。
+// 承認は受注残・進捗管理の「利用者の管理」でする（承認すると、ここの members にも写す）。
 const firebaseConfig = {
+  apiKey: 'AIzaSyCpONyN6JE1_Xa08vjb2YJ_vwYQhKFQTng',
+  authDomain: 'jyutyu-fc9f9.firebaseapp.com',
+  databaseURL: 'https://jyutyu-fc9f9-default-rtdb.asia-southeast1.firebasedatabase.app',
+  projectId: 'jyutyu-fc9f9',
+  storageBucket: 'jyutyu-fc9f9.firebasestorage.app',
+  messagingSenderId: '1021858690729',
+  appId: '1:1021858690729:web:eb0e263f8f27fe7aaf5bb8'
+};
+// 前の Firebase（taiyo-mitsumori-03724。匿名ログイン）。営業所共有のデータを新しい所へ写す「引っ越し」でだけ読む（書かない）
+const OLD_FIREBASE_CONFIG = {
   apiKey: "AIzaSyDK_GUIfrs_8qHiGjZavcb9EgD1DKjYQAY",
   authDomain: "taiyo-mitsumori-03724.firebaseapp.com",
   databaseURL: "https://taiyo-mitsumori-03724-default-rtdb.asia-southeast1.firebasedatabase.app",
@@ -164,6 +179,9 @@ const firebaseConfig = {
   messagingSenderId: "838108820514",
   appId: "1:838108820514:web:8435818e15053c2b2f867b"
 };
+// Realtime Database のキーに「.」は使えないので、メールアドレスの「.」を「,」にする（ルールの auth.token.email.replace('.', ',') と同じ）
+const rtdbEmailKey = (email) => String(email || '').split('.').join(',');
+const isGoogleUser = (u) => !!(u && u.email && (u.providerData || []).some(p => p && p.providerId === 'google.com'));
 let firebaseDB = null;
 let firebaseApp = null;
 let firebaseAuth = null;
@@ -179,11 +197,9 @@ const tryInitFirebase = () => {
     // databaseURL を明示渡し → "Service database is not available" エラー対策
     // ESMでdatabaseモジュールが登録される前にgetDatabaseが呼ばれる問題を回避
     firebaseDB = getDatabase(firebaseApp, firebaseConfig.databaseURL);
-    // 匿名認証でトークンを取得（セキュリティルール auth != null を満たすため）。
-    // 失敗してもDB初期化自体は継続（ルールが緩い間は未認証でも動作する）。
+    // ログインは Google（useCloudAccount）。匿名ではログインしない（前の版の匿名ログインが残っていれば useCloudAccount が外す）
     try {
       firebaseAuth = getAuth(firebaseApp);
-      signInAnonymously(firebaseAuth).catch(e => console.warn('[Firebase] 匿名認証に失敗:', (e && (e.code||e.message))||e, '→ Firebaseコンソールで「匿名」ログインを有効にしてください'));
     } catch (e) { console.warn('[Firebase] 認証の初期化に失敗:', e); }
     firebaseInitError = null;
     console.log('[Firebase] 初期化成功 (attempt ' + firebaseInitAttempts + ')');
@@ -380,13 +396,86 @@ const officeFileMeta = (m) => { const { data, ...meta } = officeFileRecord(m); r
 
 // 指定パス直下のキー一覧だけを取得する（REST の shallow 読込。ファイル本体はダウンロードしない）。
 // SDK には shallow 読込が無いため、ここだけ REST を使う。
+// === Google ログインと承認（members/<メール>・admins/<メール>。承認は受注残・進捗管理の「利用者の管理」） ===
+// status: checking＝確かめ中 / out＝ログインしていない / none＝承認されていない / member＝使える / unavailable＝Firebase につながらない
+function useCloudAccount(readyTick) {
+  const [acc, setAcc] = useState({ status: 'checking', user: null, office: '', isAdmin: false });
+  useEffect(() => {
+    if (!firebaseAuth || !firebaseDB) { setAcc(a => ({ ...a, status: 'unavailable' })); return undefined; }
+    let offMember = null, offAdmin = null;
+    const stopWatch = () => { if (offMember) offMember(); if (offAdmin) offAdmin(); offMember = offAdmin = null; };
+    const unsub = onAuthStateChanged(firebaseAuth, (u) => {
+      stopWatch();
+      if (u && !isGoogleUser(u)) { signOut(firebaseAuth).catch(() => {}); return; }
+      if (!u) { setAcc({ status: 'out', user: null, office: '', isAdmin: false }); return; }
+      const k = rtdbEmailKey(u.email);
+      setAcc({ status: 'checking', user: { email: u.email, name: u.displayName || '' }, office: '', isAdmin: false });
+      offMember = onValue(dbRef(firebaseDB, `members/${k}`), snap => {
+        const m = snap.val();
+        setAcc(a => ({ ...a, status: m && m.office ? 'member' : 'none', office: (m && m.office) || '' }));
+      }, () => setAcc(a => ({ ...a, status: 'none', office: '' })));
+      offAdmin = onValue(dbRef(firebaseDB, `admins/${k}`), snap => setAcc(a => ({ ...a, isAdmin: snap.exists() })), () => setAcc(a => ({ ...a, isAdmin: false })));
+    });
+    return () => { unsub(); stopWatch(); };
+  }, [readyTick]);
+  return acc;
+}
+const googleLogin = async () => {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  return signInWithPopup(firebaseAuth, provider);
+};
+const googleLogout = () => (firebaseAuth ? signOut(firebaseAuth) : Promise.resolve());
+// 営業所の名前の表記ゆれ（「行橋」「行橋営業所」）は同じ営業所（ルールも両方を通す）
+const sameOffice = (a, b) => String(a || '').replace(/営業所$/, '').trim() === String(b || '').replace(/営業所$/, '').trim() && !!String(a || '').trim();
+
+// === 前の Firebase からの引っ越し（営業所共有のデータ。管理者だけ。前の所は読むだけ） ===
+// 前の Firebase は匿名ログインで「営業所の名前」さえ分かれば読める作りだったので、新しい所へ写したら前の所は Firebase の管理画面で消す。
+// ファイルの共有（仕切り・チラシ・発注書・見積の添付）は大きいので、1件ずつ写す（まとめて読むと上限を超える）。すでに新しい所にあるものは上書きしない。
+const migrateOfficeShared = async (officeCode, onProgress) => {
+  const oldApp = getApps().find(a => a.name === 'old-mitsumori') || initializeApp(OLD_FIREBASE_CONFIG, 'old-mitsumori');
+  const oldAuth = getAuth(oldApp);
+  if (!oldAuth.currentUser) await signInAnonymously(oldAuth);
+  const oldDb = getDatabase(oldApp, OLD_FIREBASE_CONFIG.databaseURL);
+  const oldToken = await oldAuth.currentUser.getIdToken();
+  const oldKeys = async (path) => {
+    const url = `${OLD_FIREBASE_CONFIG.databaseURL}/${path.split('/').map(encodeURIComponent).join('/')}.json?shallow=true&auth=${encodeURIComponent(oldToken)}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
+    return body && typeof body === 'object' ? Object.keys(body) : [];
+  };
+  const short = String(officeCode || '').replace(/営業所$/, '').trim();
+  const variants = [...new Set([short, short + '営業所', String(officeCode || '').trim()].filter(Boolean))];
+  let copied = 0, skipped = 0;
+  const copy = async (path) => {
+    const dst = dbRef(firebaseDB, path);
+    if ((await dbGet(dst)).exists()) { skipped++; return; }
+    const v = (await dbGet(dbRef(oldDb, path))).val();
+    if (v === null || v === undefined) return;
+    await dbSet(dst, v);
+    copied++;
+    if (onProgress) onProgress(`${copied} 件を写しました…`);
+  };
+  for (const v of variants) {
+    // 見積・フォルダの共有（1つのまとまり）
+    await copy(`office-shared/${v}`);
+    // ファイルの共有：本体は1件ずつ、目録も1件ずつ
+    for (const base of Object.values(OFFICE_FILE_PATHS)) {
+      for (const k of await oldKeys(`${base}/${v}`)) await copy(`${base}/${v}/${k}`);
+      for (const k of await oldKeys(`${base}/${OFFICE_FILE_INDEX}/${v}`)) await copy(`${base}/${OFFICE_FILE_INDEX}/${v}/${k}`);
+    }
+  }
+  return { copied, skipped, offices: variants };
+};
+
 const fetchRtdbShallowKeys = async (path) => {
   let token = null;
   try {
     if (firebaseAuth) {
       if (firebaseAuth.authStateReady) await firebaseAuth.authStateReady();
       if (!firebaseAuth.currentUser) {
-        // 匿名ログインの完了を少し待つ（初回起動の直後など）
+        // ログインの読み込みの完了を少し待つ（初回起動の直後など）
         await new Promise(resolve => {
           let finished = false, off = null;
           const done = () => { if (finished) return; finished = true; clearTimeout(t); if (off) off(); resolve(); };
@@ -1951,7 +2040,7 @@ function App() {
     else { notify('再接続失敗: ' + (firebaseInitError||'unknown'), 'error'); }
   };
   // クラウド同期 ON/OFF（既定ON、永続化）
-  const [cloudSyncEnabled, setCloudSyncEnabled] = useState(() => {
+  const [cloudSyncWanted, setCloudSyncEnabled] = useState(() => {
     const v = localStorage.getItem('taiyo_cloudSync');
     // ローカル開発・E2Eでは、検証用データを本番Firebaseへ送らない。
     // 公開URLでは従来どおり初期ON。ローカルでは過去の保存値も無視して必ずOFFにする。
@@ -1959,7 +2048,13 @@ function App() {
     if (isLocalDev) return false;
     return v === null ? true : v === '1';
   });
-  useEffect(() => { try { localStorage.setItem('taiyo_cloudSync', cloudSyncEnabled ? '1' : '0'); } catch {} }, [cloudSyncEnabled]);
+  useEffect(() => { try { localStorage.setItem('taiyo_cloudSync', cloudSyncWanted ? '1' : '0'); } catch {} }, [cloudSyncWanted]);
+  // クラウドを使えるのは、同期を ON にしていて、Google でログインして承認された人が、承認された営業所でログインしているときだけ
+  // （ルールでも読めないので、ここで止めてエラーを出さない）
+  const cloudAccount = useCloudAccount(firebaseReadyTick);
+  const cloudOfficeOk = !loginInfo || sameOffice(loginInfo.officeCode, cloudAccount.office);
+  const cloudSyncEnabled = cloudSyncWanted && cloudAccount.status === 'member' && cloudOfficeOk;
+  const [migrateMsg, setMigrateMsg] = useState('');
   // ネットワーク診断
   const [diagReport, setDiagReport] = useState(null);
   const [diagRunning, setDiagRunning] = useState(false);
@@ -1975,7 +2070,7 @@ function App() {
     // 3. アプリ本体（React等は内蔵済み。この画面が表示できている時点でロード成功）
     checks.push({ id:'libs', label:'アプリ本体（部品はすべて内蔵）', pass: typeof React !== 'undefined', suggestion: typeof React !== 'undefined' ? null : 'アプリの読込に失敗。Ctrl+F5 で再読込してください' });
     // 4. Firebase RTDB endpoint
-    try { await withTimeout(fetch('https://taiyo-mitsumori-03724-default-rtdb.asia-southeast1.firebasedatabase.app/.json?shallow=true', { mode:'no-cors', cache:'no-store' }), 6000); checks.push({ id:'rtdb', label:'Firebase Realtime DB エンドポイント', pass:true }); }
+    try { await withTimeout(fetch(firebaseConfig.databaseURL + '/.json?shallow=true', { mode:'no-cors', cache:'no-store' }), 6000); checks.push({ id:'rtdb', label:'Firebase Realtime DB エンドポイント', pass:true }); }
     catch (e) { checks.push({ id:'rtdb', label:'Firebase Realtime DB エンドポイント', pass:false, error:e.message, suggestion:'firebaseio.com / firebasedatabase.app ドメインがブロックされている可能性' }); }
     // 5. Firebase SDK 初期化
     checks.push({ id:'sdkInit', label:'Firebase SDK 初期化', pass: !!firebaseDB, error: firebaseInitError||null, suggestion: firebaseDB ? null : 'SDKのロードに失敗。Ctrl+F5 でページ再読込してください' });
@@ -6940,7 +7035,7 @@ function App() {
             {syncStatus === 'idle' && <p className="text-sm text-slate-600">ログイン情報がありません。再ログインしてください。</p>}
             {syncStatus === 'disabled' && (
               <div className="text-sm space-y-1.5">
-                <p className="text-slate-700 font-bold">○ クラウド同期は OFF（ローカルのみで動作中）</p>
+                <p className="text-slate-700 font-bold">{cloudSyncWanted ? '○ Google でログインして承認されると、クラウド同期が始まります（今はローカルのみ）' : '○ クラウド同期は OFF（ローカルのみで動作中）'}</p>
                 <p className="text-slate-600 text-xs">データは <strong>このPC内に保存</strong>されます。他のPCには同期されません。</p>
                 <p className="text-slate-600 text-xs">他人と共有したい場合は「共有 ▾」→「📨 相手を選んで送信」「💾 ファイルに保存」をご利用ください。</p>
               </div>
@@ -6970,10 +7065,40 @@ function App() {
               </div>
             )}
 
+            {/* Google ログインと承認（クラウドを使える人） */}
+            <div className="mt-3 pt-3 border-t border-slate-100 text-sm space-y-2" aria-label="Google ログイン">
+              {cloudAccount.status === 'unavailable' && <p className="text-rose-700 text-xs">Firebase につながっていません（「🔄 強制再接続」をお試しください）</p>}
+              {cloudAccount.status === 'checking' && <p className="text-slate-500 text-xs">ログインを確かめています…</p>}
+              {cloudAccount.status === 'out' && (
+                <div className="space-y-1.5">
+                  <p className="text-slate-700 text-xs">クラウド（同期・営業所共有・送信）を使うには、Google でログインします（受注残・進捗管理と同じアカウント）。</p>
+                  <button onClick={() => googleLogin().catch(e => { const c = String(e?.code || ''); if (!c.includes('popup-closed') && !c.includes('cancelled-popup')) notify(c.includes('popup-blocked') ? 'ログインの小さな画面が止められました。ポップアップを許可してください' : 'ログインできませんでした', 'error'); })} className="w-full py-2 rounded text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white">Google でログイン</button>
+                </div>
+              )}
+              {cloudAccount.user && <p className="text-[11px] text-slate-500 break-all">ログイン中：{cloudAccount.user.email}　<button className="underline" onClick={() => googleLogout()}>ログアウト</button></p>}
+              {cloudAccount.status === 'none' && (
+                <p className="text-amber-800 text-xs bg-amber-50 border border-amber-200 rounded p-2">このアカウントはまだ承認されていません。<a className="underline font-bold" href="https://akamar08taiyo-bot.github.io/solar-silver-progress-app/" target="_blank" rel="noreferrer">受注残・進捗管理</a>を開いて「利用を申請」し、管理者の承認を待ってください。承認されると、ここは自動でつながります。</p>
+              )}
+              {cloudAccount.status === 'member' && !cloudOfficeOk && (
+                <p className="text-amber-800 text-xs bg-amber-50 border border-amber-200 rounded p-2">承認された営業所は「{cloudAccount.office}」です。このアプリには「{loginInfo?.officeCode}」でログインしているので、営業所の共有は使えません（{cloudAccount.office}営業所でログインし直してください）。</p>
+              )}
+              {cloudAccount.status === 'member' && cloudAccount.isAdmin && (
+                <div className="space-y-1">
+                  <button disabled={!cloudSyncEnabled || !!migrateMsg && migrateMsg.endsWith('…')} onClick={async () => {
+                    if (!window.confirm(`前の Firebase から「${loginInfo?.officeCode}」の営業所共有（見積・フォルダ・仕切り・チラシ・発注書・見積の添付）を写します。新しい所にもうあるものは上書きしません。`)) return;
+                    setMigrateMsg('写しています…');
+                    try { const r = await migrateOfficeShared(loginInfo.officeCode, m => setMigrateMsg(m.replace(/$/, '…').replace(/……$/, '…'))); setMigrateMsg(`引っ越し完了：${r.copied} 件を写しました（もうあった ${r.skipped} 件はそのまま）`); }
+                    catch (e) { setMigrateMsg('引っ越しできませんでした：' + (e?.message || e)); }
+                  }} className={`w-full py-2 rounded text-xs font-bold ${cloudSyncEnabled ? 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-50' : 'bg-slate-200 text-slate-400 cursor-not-allowed'}`}>前の Firebase から営業所共有を引っ越す（管理者）</button>
+                  {migrateMsg && <p className="text-[11px] text-slate-600">{migrateMsg}</p>}
+                </div>
+              )}
+            </div>
+
             {/* クラウド同期 ON/OFF 切替 */}
             <div className="mt-3 pt-3 border-t border-slate-100">
               <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={cloudSyncEnabled} onChange={e => setCloudSyncEnabled(e.target.checked)} className="w-4 h-4" />
+                <input type="checkbox" checked={cloudSyncWanted} onChange={e => setCloudSyncEnabled(e.target.checked)} className="w-4 h-4" />
                 <span className="text-sm font-bold text-slate-700">クラウド同期を使う（ON）</span>
               </label>
               <p className="text-[11px] text-slate-500 mt-1 ml-6">OFFにすると <strong>Firebase接続を一切行わず</strong>、エラー表示も止まります。<br/>ローカルPCのみで完結し、共有したい時は「共有▾」メニューでファイル送信できます。</p>
