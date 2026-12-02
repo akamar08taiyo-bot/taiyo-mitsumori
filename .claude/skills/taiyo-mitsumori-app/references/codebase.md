@@ -8,6 +8,7 @@
 |---|---|
 | `src/index.html` | ソース（約8,160行）。React 18 の JSX が `<script type="text/babel">` の中にすべて |
 | `index.html` | ビルドしたもの（約1.8MB、CDN なし）。コミットする |
+| `taiyo-estimate.js` | 御見積書（見積作成モード）の部品（`window.TaiyoEstimate`。特定福祉用具の販売見積書と同じ形の印刷・PDF・Excel）。ほかのリポジトリでビルドしたものを写す。中は直さない |
 | `build.js` | esbuild で JSX と依存（react・lucide-react・jspdf・html2canvas・fflate・firebase）をまとめ、Tailwind 3 の CSS を入れ、CDN のタグを外す |
 | `package.json` | 依存（fflate は今回書き足した）と scripts の `build` だけ。`package-lock.json`・`tailwind.output.css` は .gitignore |
 | `DESIGN.md` | デザインの決まり（frontmatter `name: mitsumori-design`）。Excel 出力の節とチェックリストの行がある |
@@ -33,8 +34,11 @@
   `xlDocColumns`（品名は数値列の手前まで結合、発行元ボックスは右の数値列に重ねる）・`xlDocHeader`（題名・宛名・挨拶・条件・発行元ボックス・所長印と担当印の 15mm 角）・
   `xlBarChartXml`・`xlPieChartXml`・`xlDownload`・`xlFileName`。
 
+御見積書（見積作成モード。App の中、`prepareQuotePrintData` の下）：`buildQuoteKitDoc`（部品の doc に写す）・`kitWrap`（長い行を分ける）・`quoteKitWarnings`（10ページ・備考5行に入らない知らせ）・
+`printQuoteKit`（印刷の画面＝`TaiyoEstimate.openPrint`、PDF＝`TaiyoEstimate.pdf`）。`handlePrint`・`handleExcel('doc')` は `useQuoteKit()` のときこれを使う（一覧のカードの 📄・📗 も同じ道）。
+
 帳票ごと（App の中）：
-- `buildQuoteXlsx`（見積書・提案書）・`buildKaiteiXlsx`（価格改定）・`buildInternalXlsx`（社内用）・`buildEstimateDocXlsx`（年間コスト試算書。游ゴシック。グラフの元データは印刷範囲の外の H〜I 列）。
+- `buildQuoteXlsx`（提案書。見積作成モードの御見積書は部品が出すので、部品が読めないときだけ）・`buildKaiteiXlsx`（価格改定）・`buildInternalXlsx`（社内用）・`buildEstimateDocXlsx`（年間コスト試算書。游ゴシック。グラフの元データは印刷範囲の外の H〜I 列）。
 - 入口 `handleExcel(kind)`（'doc'・'internal'・'estimate'）。見積もり一覧のカードからは `pendingExcelProp`（見積を開いてから保存）。
 - 印刷と同じ明細・合計にするため、計算は `prepareQuotePrintData`・`prepareKaiteiPrintData`・`prepareEstimateDocData` に切り出してあり、印刷と Excel の両方が使う
   （入力途中の行の取り込みと「印刷で隠す」行を外す処理もここ）。

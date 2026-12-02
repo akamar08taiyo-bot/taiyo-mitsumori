@@ -118,6 +118,9 @@
     }
   }, 30000);
 </script>
+<!-- 御見積書（見積作成モード）の印刷・PDF・Excel の部品（window.TaiyoEstimate。特定福祉用具の販売見積書と同じ形）。ルートに置いた taiyo-estimate.js（どこからビルドしたかはファイルの頭）。
+     build.js は CDN のタグだけを外すので、このタグはビルドした index.html にも残る。?v= は部品の版（入れ替えたら変える。古い部品がキャッシュで残らないように） -->
+<script defer src="taiyo-estimate.js?v=20261202-1022"></script>
 </head>
 <body>
 <div id="loading">
@@ -4841,6 +4844,149 @@ function App() {
     return { displayDate, groupsForPrintVisible, printGrandTotal, taxSubtotalExcl, taxAmount, taxTotalIncl, hasInclusive, showTaxBreakdown };
   };
 
+  // === 御見積書（見積作成モード）は、特定福祉用具の「販売見積書」と同じ形で出す ===
+  // ユーザーの指示「他の太陽ポータル内のアプリも、申請書アプリの見積もりの形式や幅、色合いと全く同じ形にする。最も見やすく認識がしやすいし。綺麗」（2026-12-02。印刷と Excel の両方、PDF も）。
+  // 会社の見積書の原本（mitsumori.xltx）への書き込みと描き方は、ルートの taiyo-estimate.js（window.TaiyoEstimate。特定福祉用具のソースからビルドした共通の部品）にまかせ、
+  // ここでは今の印刷と同じ明細・合計（prepareQuotePrintData：印刷で隠す行を外し、入力途中の行を入れる）を、その部品の形（EstimateDoc）に写すだけ。
+  // 提案書・価格改定・社内用・年間コスト試算書はこれまでの形のまま（appMode === 'quote' のときだけ使う）。
+  const QUOTE_KIT_MAX_PAGES = 10;
+  // 部品が読めていないとき（古いキャッシュ・読み込みの失敗）は、これまでの形で出す（印刷できないよりよい）
+  const useQuoteKit = () => appMode === 'quote' && !!(window.TaiyoEstimate && window.TaiyoEstimate.openPrint);
+  // 印刷・PDF のファイル名の元（「宛先_日付」。これまでの PDF の名前と同じ）
+  const quoteFileBase = () => `${(clientName || proposalTitle || '見積').replace(/[\\/:*?"<>|]/g, '_')}_${proposalDate || new Date().toISOString().slice(0, 10)}`;
+  // 長い行を、欄に入る長さで分ける。部品は1行を欄の幅まで縮めて入れるので、とても長い品名・備考は字が小さくなりすぎて読めない（今の印刷は折り返していた）。
+  // 品名の欄は全角でおよそ22字、備考の欄は25字（字の大きさ11pt）。soft を超える行（縮めると読みにくくなる行）だけを、hard 以内で、空白・読点・かっこの前後で分ける（英数字の途中では切らない）。
+  // 字の幅の目安は全角 1・半角 0.6
+  const kitWrap = (text, soft, hard) => {
+    const w = (ch) => (/[\u0020-\u007e\uff61-\uff9f]/.test(ch) ? 0.6 : 1);
+    const width = (s) => [...s].reduce((a, ch) => a + w(ch), 0);
+    let rest = String(text).trim();
+    if (width(rest) <= soft) return [rest];
+    const out = [];
+    while (width(rest) > hard) {
+      const chars = [...rest];
+      let acc = 0, cut = 0;
+      while (cut < chars.length && acc + w(chars[cut]) <= hard) { acc += w(chars[cut]); cut++; }
+      let brk = -1;
+      for (let i = cut; i >= Math.ceil(cut * 0.5); i--) {
+        if (/[\s　、。，,・\/)）\]】」』]/.test(chars[i - 1]) || /[(（[【「『]/.test(chars[i] || '')) { brk = i; break; }
+      }
+      if (brk < 0) {
+        brk = cut;
+        let i = cut;
+        while (i > cut * 0.5 && /[0-9A-Za-z.\-]/.test(chars[i - 1]) && /[0-9A-Za-z.\-]/.test(chars[i] || '')) i--;
+        if (i > cut * 0.5) brk = i;
+      }
+      // 句読点・閉じかっこ・長音を行の頭にしない（前の行の終わりに付ける）
+      while (brk < chars.length && /[、。，．,.)）\]】」』ー・]/.test(chars[brk])) brk++;
+      out.push(chars.slice(0, brk).join('').trim());
+      rest = chars.slice(brk).join('').trim();
+    }
+    if (rest) out.push(rest);
+    return out;
+  };
+  const buildQuoteKitDoc = () => {
+    const { groupsForPrintVisible } = prepareQuotePrintData();
+    const lines = (s, soft = 28, hard = 22) => String(s ?? '').split(/\r?\n/).map(x => x.trim()).filter(Boolean).flatMap(x => kitWrap(x, soft, hard));
+    const items = [];
+    // 印刷に出すカテゴリ（今の印刷と同じ。ただし商品のないカテゴリは見出しだけになるので出さない）
+    groupsForPrintVisible.filter(g => !g._emptiedByHide && g.items.length > 0).forEach(g => {
+      const title = String(g.title || '').trim();
+      // カテゴリの名前は見出しの行【名前】。名前のないカテゴリは、前のカテゴリの見出しの下に続いて見えないよう空の行で区切る（最初のカテゴリは何も入れない）
+      if (title) items.push({ lines: [`【${title}】`], heading: true });
+      else if (items.length) items.push({ lines: [''], heading: true });
+      g.items.forEach(it => {
+        // 金額・消費税は prepareQuotePrintData と同じ計算（数量×単価。行ごとに10%を四捨五入。税込の行は 金額−round(金額÷1.1)。非課税は0）。
+        // 金額は丸めずに渡す（小数の数量・単価でも、合計が今の画面・印刷の合計と同じになるように）
+        const amt = (Number(it.volume) || 0) * (Number(it.price) || 0);
+        const m = (it.taxMode && it.taxMode !== '') ? it.taxMode : taxMode;
+        const vol = it.volume === '' || it.volume === null || it.volume === undefined ? null : Number(it.volume);
+        const nameLines = [...lines(it.name), ...lines(it.memo)]; // 品名（改行で分ける）の下に、品名の下に出していたメモ
+        const row = {
+          lines: nameLines.length ? nameLines : [''],
+          qty: Number.isFinite(vol) ? vol : null,
+          unit: String(it.unitOverride ?? g.unit ?? ''), // 画面の数量の右の単位と同じ（行の単位、なければカテゴリの単位）
+          price: Number(it.price) || 0,
+          amount: amt,
+        };
+        if (m === 'inclusive') Object.assign(row, { rate: '10%', included: true, tax: amt ? amt - Math.round(amt / 1.1) : 0 });
+        else if (m === 'nontax') Object.assign(row, { rate: '非課税', tax: 0 });
+        else Object.assign(row, { rate: '10%', tax: amt ? Math.round(amt * 0.1) : 0 });
+        items.push(row);
+      });
+    });
+    // 税込の行と税抜・非課税の行がまざるときは、税込の行の備考の欄に「税込」（金額の見出しが「金額」になり、どの行が税込か分からないので。
+    // 今の印刷は消費税の欄に「内¥…」と出していた）。全部が税込なら見出しが「金額（税込）」なので書かない
+    if (items.some(i => i.included) && items.some(i => !i.heading && !i.included)) items.forEach(i => { if (i.included) i.note = '税込'; });
+    // 備考：納期を1行目に、そのあとに下の備考（改行で分ける）。上の条件の表の「備考」（remarks）は画面に入れる欄がなく、
+    // 初めの値「消費税は含まれておりません。」は下の備考の自動文と重なる（税込の見積でも出ていた）ので、ほかの文が入っているときだけ足す
+    const notes = [];
+    if (String(deliveryInfo || '').trim()) notes.push(...lines(`納期：${String(deliveryInfo).trim()}`, 30, 25));
+    notes.push(...lines(bottomRemarks, 30, 25));
+    const rm = String(remarks || '').trim();
+    if (rm && rm !== '消費税は含まれておりません。' && !String(bottomRemarks || '').includes(rm)) notes.push(...lines(rm, 30, 25));
+    // 件名：題名を初めの「御見積書」から変えたときだけ（題の「御　見　積　書」は原本のまま）
+    const title = String(proposalTitle || '').trim();
+    const oi = officeInfo || {};
+    return {
+      name: [clientName, clientName2].map(s => String(s || '').trim()).filter(Boolean).join('　'),
+      honorific: clientHonorific || '御中',
+      quoteNo: String(proposalNumber || '').trim(),
+      date: proposalDate || '',
+      subject: title && title.replace(/[\s　]/g, '') !== '御見積書' ? title : undefined,
+      payment: String(paymentTerms || '').trim() || undefined,
+      validity: String(validityPeriod || '').trim() || undefined,
+      issuer: {
+        company: oi.companyName || '', office: oi.officeName || '', manager: normalizeName(oi.manager),
+        postal: String(oi.postal || '').replace(/^〒\s*/, ''), address: oi.address || '', tel: oi.phone || '', fax: oi.fax || '',
+        regNo: oi.invoiceNumber || 'T1290001044462', staff: normalizeName(oi.staffName),
+      },
+      items, notes,
+      tax: 'lineRound',
+      maxPages: QUOTE_KIT_MAX_PAGES,
+      // 画面の「合計を表示」（見積作成モードは初め ON）を切ったときは、御見積合計と下の合計の表の数を空ける（明細の金額はそのまま。今の印刷と同じ）
+      showTotal: !!showGrandTotal,
+    };
+  };
+  // 御見積書に入りきらないもの（明細が10ページを超える・備考が5行を超える）の知らせ
+  const quoteKitWarnings = (doc) => {
+    const T = window.TaiyoEstimate; const w = [];
+    const over = T.overflow(doc);
+    if (over > 0) w.push(`明細が多いため、最後の ${over}行が御見積書（${QUOTE_KIT_MAX_PAGES}ページまで）に入りません`);
+    if (T.noteOverflow(doc) > 0) w.push('備考が長く、御見積書の備考の5行に入りきりません（6行目からは5行目に続けて書きます）');
+    return w;
+  };
+  // 印刷（mode='print'：印刷の画面を出して、すぐブラウザの印刷）・PDF 保存（mode='pdf'）
+  const printQuoteKit = (mode) => {
+    const T = window.TaiyoEstimate;
+    const doc = buildQuoteKitDoc();
+    if (mode === 'pdf') {
+      notify('PDFを生成しています…少々お待ちください');
+      const warns = quoteKitWarnings(doc);
+      // html2canvas は字の高さの位置（ベースライン）を、このページの body に一時的に置く 1px の <img> の位置で測る。このアプリの Tailwind の書式
+      // （img { display:block }）だとその <img> が次の行に回り、PDF の字が下にずれて罫線に重なった。絵にしているあいだだけ、その <img> を行の中に戻す
+      // （提案書などのこれまでの PDF は変えないよう、ここだけ）
+      const h2c = (el, opt) => {
+        const s = document.createElement('style');
+        s.textContent = 'body > div > img[width="1"][height="1"] { display: inline; }';
+        document.head.appendChild(s);
+        return html2canvas(el, opt).then(c => { s.remove(); return c; }, e => { s.remove(); throw e; });
+      };
+      T.pdf(doc, quoteFileBase() + '.pdf', { html2canvas: h2c, jsPDF })
+        .then(() => notify(warns.length ? `PDFを保存しました（${warns.join('／')}）` : 'PDFを保存しました', warns.length ? 'error' : 'success'))
+        .catch(err => notify('PDF生成エラー: ' + (err?.message || err), 'error'));
+      return;
+    }
+    // アプリの画面の書式の @page（余白 12mm 10mm。#root の中なので部品の書式より後ろ）が勝つと、紙1枚が2ページに分かれる。
+    // 部品の印刷の画面を出しているあいだだけ、原本の紙（余白なし。余白は紙の中）にする
+    const pageStyle = document.createElement('style');
+    pageStyle.id = 'quote-kit-page-style';
+    pageStyle.textContent = '@media print { @page { size: A4 portrait; margin: 0; } }';
+    document.getElementById('quote-kit-page-style')?.remove();
+    T.openPrint(doc, { title: quoteFileBase(), onExcel: () => handleExcel('doc'), autoPrint: true, onClose: () => pageStyle.remove() });
+    document.body.appendChild(pageStyle);
+  };
+
   const handlePrint = (mode = 'print') => {
     // 二重クリック防止は「直近800ms以内の再クリック」だけをはじく。
     // 以前は print-toolbar が残っていると恒久的に return していたため、
@@ -4910,6 +5056,7 @@ function App() {
     }
     if (mode === 'print') {
       const warns = validateBeforePrint();
+      if (useQuoteKit()) warns.push(...quoteKitWarnings(buildQuoteKitDoc()));
       if (warns.length > 0) {
         const msg = '印刷前に以下を確認してください：\n\n' + warns.map(w => '・ ' + w).join('\n') + '\n\nこのまま印刷を続けますか？';
         if (!confirm(msg)) return;
@@ -4962,6 +5109,8 @@ function App() {
         // キャンセル：そのまま既存ロジック（pendingをgroupsForPrintに含めて印刷）
       }
     }
+    // 見積作成モードの御見積書は、販売見積書と同じ形（taiyo-estimate.js）で。提案書はこの下のこれまでの形
+    if (useQuoteKit()) { printQuoteKit(mode); return; }
     const { displayDate, groupsForPrintVisible, printGrandTotal, taxSubtotalExcl, taxAmount, taxTotalIncl, hasInclusive, showTaxBreakdown } = prepareQuotePrintData();
     const groupsHTML = groupsForPrintVisible.filter(g => !g._emptiedByHide && (g.items.length > 0 || (g.title && g.title.trim()))).map((group) => {
       // 単価ラベル：自動生成（例：100ml）。group.unitPriceLabel が設定されていれば優先。
@@ -5826,6 +5975,15 @@ function App() {
   // kind: 'doc'＝客先向け帳票（見積書・提案書／価格改定）、'internal'＝社内用、'estimate'＝年間コスト試算書
   const handleExcel = (kind = 'doc') => {
     try {
+      // 見積作成モードの御見積書は、販売見積書と同じ原本（taiyo-estimate.js）で。ファイル名はこれまでと同じ「宛先_日付.xlsx」
+      if (kind === 'doc' && useQuoteKit()) {
+        const doc = buildQuoteKitDoc();
+        const filename = xlFileName('');
+        xlDownload(window.TaiyoEstimate.xlsx(doc), filename);
+        const warns = quoteKitWarnings(doc);
+        notify(`📗 Excelファイル「${filename}」を保存しました` + (warns.length ? `（${warns.join('／')}）` : ''), warns.length ? 'error' : 'success');
+        return;
+      }
       const built = kind === 'internal' ? buildInternalXlsx() : kind === 'estimate' ? buildEstimateDocXlsx() : (appMode === 'kaitei' ? buildKaiteiXlsx() : buildQuoteXlsx());
       const bytes = built.book.toBytes({ title: built.title, creator: (officeInfo && officeInfo.companyName) || '太陽シルバーサービス㈱' });
       xlDownload(bytes, built.filename);
@@ -8231,6 +8389,7 @@ function App() {
                 <h4 className="font-bold text-base mb-2 flex items-center gap-2 text-slate-800"><Printer className="w-5 h-5 text-red-500" /> 4. 印刷・PDF・Excel出力</h4>
                 <ul className="list-disc pl-5 space-y-1 text-[13px]">
                   <li>右上「印刷/PDF」ボタン → 自動でプレビュー画面とブラウザ印刷ダイアログが開きます</li>
+                  <li>見積作成モードの<strong>御見積書</strong>は、特定福祉用具の「販売見積書」と同じ形（会社の見積書の原本）で印刷・PDF・Excel に出ます（カテゴリは【名前】の見出し、納期と下の備考は右下の備考に）。提案書・価格改定・社内用はこれまでの形です</li>
                   <li>用紙サイズはA4縦に最適化、余白12mm/10mm、印刷時にヘッダー・操作ボタンは自動で非表示</li>
                   <li><strong>Ctrl+P</strong>（Mac は <strong>Cmd+P</strong>）でも印刷できます</li>
                   <li>PDF保存：印刷ダイアログの「送信先」欄で「<strong>PDFに保存</strong>」を選択</li>

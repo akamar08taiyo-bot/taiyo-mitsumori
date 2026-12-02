@@ -26,7 +26,12 @@ node $S/harness.js http://localhost:5599/ kaitei $O/kaitei "btn=印刷（社内�
 sh $S/run-all.sh $O/all     # 全部の帳票（見積・提案・価格改定 × 帳票と社内用、年間コスト試算書）→ XSD → LibreOffice で PDF・画像
 sh $S/run-edge.sh $O/edge   # 端のケース（testdata-edge.js：長い品名・記号・大きな金額・38行で複数ページ・空のカテゴリ など）
 node $S/mobile.js $O/mobile # iPhone 13 の幅
+node $S/quote-kit.js http://localhost:5599/ $O/kit   # 見積作成モードの御見積書（taiyo-estimate.js）：印刷の画面・紙の数・print の PDF・📗・📄・合計（TESTDATA・TOGGLE_TOTAL・FILL・DISMISS・VW）
+node $S/quote-kit.js http://localhost:5598/ $O/old old # 部品を入れる前のビルドの印刷の合計（比べる用）
 ```
+
+- 見積作成モードの「印刷」は部品の印刷の画面（`#taiyo-estimate-print`）で、`#print-content-holder` は出ない（harness の holdershot は提案書・価格改定・社内用で使う）。
+  部品の Excel は `recalc.py` で空の行の金額の欄が `cached None LO ''` と出るが、原本どおり（数の入った欄にずれがないこと）。LibreOffice で PDF にすると、原本の2枚目のシート（マスタ）も出る。
 
 2026-10-21 に run-all.sh を動かして、7つの Excel（見積・提案・価格改定の帳票と社内用、試算書）が XSD の検査に通り、式 112 個の計算し直しでずれ 0 だった。
 

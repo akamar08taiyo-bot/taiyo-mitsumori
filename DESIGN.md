@@ -116,8 +116,18 @@ role="switch" の丸ノブ式。ON時は機能色（amber-600等）、OFF時は 
 - 非表示フラグ(isHiddenFromPrint)の行は画面で薄く・印刷では完全除外。
 - 帳票タイトルは編集可能なstateを使い、モード別デフォルト（見積=御見積書、価格改定=御見積り）。
 
+### 御見積書（見積作成モード）＝ 販売見積書と同じ形（taiyo-estimate.js）
+ユーザーの指示「他の太陽ポータル内のアプリも、申請書アプリの見積もりの形式や幅、色合いと全く同じ形にする。最も見やすく認識がしやすいし。綺麗」（2026-12-02）で、
+見積作成モードの御見積書だけは、上のネイビーの帳票ではなく、特定福祉用具の「販売見積書」（会社の見積書の Excel の原本 mitsumori.xltx）と同じ形で、印刷・PDF・Excel に出す。
+- 部品はルートの `taiyo-estimate.js`（`window.TaiyoEstimate`）。ソースは akamar08taiyo-bot/- のブランチ claude/care-insurance-auto-transfer-3z0c9n の `src/kit/estimate.tsx`・`src/tokutei/estimateDoc.ts`、
+  ビルドは `npm run build:kit` → `dist-kit/taiyo-estimate.js` を写してファイルの頭に出どころの注釈を付ける（中は直さない）。`src/index.html` の `<script defer src="taiyo-estimate.js?v=…">` は入れ替えたら `?v=` も変える。
+- アプリの側は `buildQuoteKitDoc()`（`prepareQuotePrintData` の行・合計を部品の形に写す）だけ。カテゴリ→見出しの行【名前】、メモ→品名の2行目から、納期→備考の1行目、下の備考→備考、「合計表示」→ showTotal、
+  消費税は行ごとに四捨五入（lineRound。税込の行は included、非課税の行は '非課税'）。長い品名・備考は読める長さで行を分ける（`kitWrap`）。
+- 提案書・価格改定・社内用・年間コスト試算書は、これまでのネイビーの帳票のまま。
+
 ### Excel（.xlsx）出力
 印刷帳票（見積書・提案書・価格改定・社内用・年間コスト試算書）と同じ内容を、ブラウザ内で .xlsx に組み立てて保存する（サーバー送信なし）。
+見積作成モードの御見積書は、上の taiyo-estimate.js が原本（mitsumori.xltx）に書き込んだ Excel（`TaiyoEstimate.xlsx`）。以下は提案書・価格改定・社内用・試算書（`createXlsxBook`）の決まり。
 - 中身は印刷と共通の `prepare…PrintData()` から作る（PDF と Excel で行・合計がずれない）。
 - 書体は印刷と同じ `BIZ UDP明朝 Medium`（試算書は `游ゴシック`）。無い PC では Excel が family/charset から近い明朝体に置き換える。
 - 金額・小計・合計・消費税・差額・率は Excel の計算式＋キャッシュ値（開いた時点は PDF と同じ値。数量や単価を直すと再計算）。丸めは JS の `Math.round` と一致させる（負数は `INT(x+0.5)`）。

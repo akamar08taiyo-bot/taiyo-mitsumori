@@ -17,6 +17,7 @@ description: 太陽シルバーサービスの業務アプリ「見積・提案�
 | ソース | `akamar08taiyo-bot/taiyo-mitsumori` の `src/index.html`（約8,160行の1ファイル。React は `<script type="text/babel">` の中）。**直すのはここ** |
 | ビルドしたもの | ルートの `index.html`（約1.8MB）。これもコミットする（GitHub Pages が main のルートを配信。`.nojekyll` あり） |
 | ビルド | `build.js`（esbuild で JSX と依存を1ファイルに、Tailwind を静的な CSS に、CDN のタグを外す）。`package.json` の scripts は `build` だけ |
+| 御見積書の部品 | ルートの `taiyo-estimate.js`（`window.TaiyoEstimate`。特定福祉用具の販売見積書と同じ形の印刷・PDF・Excel。ソースは akamar08taiyo-bot/- のブランチ claude/care-insurance-auto-transfer-3z0c9n の `src/kit/estimate.tsx`・`src/tokutei/estimateDoc.ts`、`npm run build:kit` → `dist-kit/taiyo-estimate.js`）。**中は直さない**。入れ替えたら頭の注釈の版と `src/index.html` の `?v=` も変える。build.js は消さない（CDN のタグだけ外す） |
 | デザインの決まり | `DESIGN.md`（「画面は機能ごとの色、紙は明朝とネイビー、数字は右揃え」。Excel 出力の節とチェックリストもある）。画面・帳票を変える前に読む |
 | データ | localStorage（`taiyo_proposals_v1`・`taiyo_draft_v1`・`taiyo_login_v1`・`taiyo_office_info_v1`・`taiyo_users_v1` など）と Firebase RTDB（`database.rules.json`・`firebase.json`）。**テストで本番の Firebase につながない** |
 | 公開 | main に push → 「pages build and deployment」。ポータルのタイル `name:'見積・提案書作成'` はこの URL を開くだけ（ポータルの `jutaku-mitsumori/` は住宅改修の別のアプリ） |
@@ -29,7 +30,7 @@ description: 太陽シルバーサービスの業務アプリ「見積・提案�
 
 - ログイン：営業所（19か所）→ 名前 → パスワード。ポータルと同じサイトなので、ポータルの `taiyo_portal_session` から営業所を最初に選んでおく。
 - モードは3つ（`appMode`）：見積作成（quote）・提案書作成（proposal）・価格改定（kaitei）。
-- 帳票は5種類、どれも 印刷・PDF・Excel：①御見積書 ②提案書（ケース入数・○○単価）③価格改定（改定前／改定後・○○単価・差額・値上がり率）
+- 帳票は5種類、どれも 印刷・PDF・Excel：①御見積書（見積作成モード。2026-12-02 から特定福祉用具の「販売見積書」と同じ形＝taiyo-estimate.js。ユーザーの指示「他の太陽ポータル内のアプリも、申請書アプリの見積もりの形式や幅、色合いと全く同じ形にする」） ②提案書（ケース入数・○○単価）③価格改定（改定前／改定後・○○単価・差額・値上がり率）
   ④社内用（仕切りと利益まで。価格改定のときは比較表。A4横）⑤年間コスト試算書（月間使用個数から。棒グラフ・円グラフ付き）。
 - Excel のボタンは4か所（文字が場所で違う）：ツールバーと提案資料の画面（試算書）は「📗 Excel保存」、各印刷プレビューは「📗 Excelで保存」（`#print-toolbar-excel`）、見積もり一覧のカードは「📗 Excel」（見積を開いてから保存）。
 
@@ -37,6 +38,7 @@ description: 太陽シルバーサービスの業務アプリ「見積・提案�
 
 1. `src/index.html` を直す（ビルドした `index.html` は直接直さない）。コメントは日本語で「なぜ」を書く。
 2. 帳票を変えるなら、印刷と Excel の両方を同じ `prepare…Data`（`prepareQuotePrintData`・`prepareKaiteiPrintData`・`prepareEstimateDocData`）から作る。片方だけ直さない。
+   見積作成モードの御見積書は `buildQuoteKitDoc()`（`prepareQuotePrintData` → 部品の doc）だけを直し、印刷・PDF・Excel は部品（`printQuoteKit`・`handleExcel` の先頭）が作る。`useQuoteKit()` が false（部品が読めない）ならこれまでの形で出る。
 3. `npm install` → `npm run build`。`package-lock.json` はリポジトリに入れていない（.gitignore）ので、ソースを変えなくても依存の版が動いて `index.html` が変わることがある（165行の差が出た）。
    **直す前に一度ビルドして `git diff --stat index.html` で依存の版による差を見ておき**、自分の変更による差と分ける。ビルドのあとは動くことをブラウザで確かめる。
 4. ブラウザで確かめる（`scripts/harness.js`。架空のデータ・localhost 以外の通信を止める）。Excel は XSD・LibreOffice の再計算・画像で印刷と見比べる。
@@ -44,6 +46,7 @@ description: 太陽シルバーサービスの業務アプリ「見積・提案�
 
 ## Excel 出力（要点。詳しくは `references/codebase.md`）
 
+- 見積作成モードの御見積書の Excel は部品の `TaiyoEstimate.xlsx(doc)`（会社の原本 mitsumori.xltx に書き込む。式＋キャッシュ値、税込の行があれば合計の表は答え）を `xlDownload` で「宛先_日付.xlsx」に。以下はそれ以外の帳票。
 - Office Open XML を手で書く（zip だけ fflate の `zipSync`・`strToU8`）。ファイルはブラウザの中で作り、どこにも送らない。共通の部品は `createXlsxBook()`（`// ===== Excel（.xlsx）出力` から LoginScreen の前まで）。
 - 帳票ごとの関数：`buildQuoteXlsx`（見積書・提案書）・`buildKaiteiXlsx`・`buildInternalXlsx`・`buildEstimateDocXlsx`。入口は `handleExcel(kind)`（'doc'・'internal'・'estimate'）。一覧のカードからは `pendingExcelProp` を経由。
   ファイル名は `xlFileName`（PDF と同じ形「宛先_日付.xlsx」。価格改定は「価格改定_」、社内用は「社内用_」、試算書は「年間コスト試算書_」が前に付く）。
@@ -63,6 +66,9 @@ description: 太陽シルバーサービスの業務アプリ「見積・提案�
 
 ## 落とし穴
 
+- 御見積書の部品（2026-12-02）：アプリの `@page { margin: 12mm 10mm }` は #root の中の <style>（部品の書式より後ろ）なので、そのままだと部品の紙が縮んで印刷される → 部品の印刷の画面を出しているあいだだけ `#quote-kit-page-style`（`@page { margin: 0 }`）を body の最後に置く。
+  部品の PDF は html2canvas が字の位置を 1px の <img> で測るので、Tailwind の `img { display:block }` で字が下にずれて罫線に重なった → 絵にしているあいだだけ `body > div > img[width="1"][height="1"] { display:inline }`。どちらも見積作成モードの御見積書のときだけ（提案書などの出力は1バイトも変えていない）。
+  部品は1行を欄の幅まで縮めるので、とても長い品名・備考は `kitWrap` で読める長さ（品名は全角22字・備考25字）に分けてから渡す。
 - `<t xml:space="preserve">` は先頭・末尾に空白や改行があるときだけ付ける（XSD の検査で引っかかった。Excel も同じ書き方）。
 - 太字の「4,000 ml」が ### になった → 字の幅を fontTools の実測にし、数値セルを縮小表示に。行の高さは 409pt まで。
 - 発行元ボックスの日付が切れる → 縮小表示。御見積金額の小数は値に合わせて桁を出す。備考のメモの改行は印刷と同じく空白1つ。長い価格改定の題名は字間をあけずに縮小。
@@ -78,3 +84,5 @@ description: 太陽シルバーサービスの業務アプリ「見積・提案�
    公開の手順は `references/build-test-publish.md` の4（main が動いていないか確かめる → 早送りで push → Pages の success → ポータルのタイルの使い方の文に Excel 保存を足す）。
 2. 会社の Excel で警告が出ないか、BIZ UDP明朝 Medium の無い PC でどう見えるか（どちらもまだ）。
 3. 別のセッションの PR #1（デバッグ修正：保存容量・金額の端数・税の備考。2026-09-29）が開いたまま。
+4. （2026-12-02）御見積書を販売見積書と同じ形にしたもの（taiyo-estimate.js）はブランチ `claude/busy-hawking-u6gc85`。main には入れていない（ユーザーの「公開して」を待つ）。
+   確かめは `scripts/quote-kit.js`（印刷の画面・PDF・Excel・合計の比べ）。部品にない：行のマーカー（黄色）・赤字、小数の単価の表示（#,##0 で丸めて見える）。
