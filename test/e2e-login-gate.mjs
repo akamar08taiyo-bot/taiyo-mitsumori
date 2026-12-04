@@ -182,6 +182,32 @@ try {
   log('ログアウトすると入口 OK');
 
   assert.deepEqual(errors, []);
+  // ---------------- 受注残で承認済み（Firestore）・このアプリの承認にまだ写っていない：管理者なら自分で写して自動で入る
+  //                  （2026-12-04 ユーザーの報告「携帯では開きません」＝「管理者が利用者の管理を一度開く必要があります」で止まった）
+  {
+    const ph = await context({...devices['iPhone 13']}, {status: 'none', user: USER, isAdmin: true});
+    const m = ph.page;
+    await m.addInitScript(() => {
+      window.__taiyoTestHooks.state = async () => ({approved: true, branchName: '行橋営業所', office: '行橋', name: '見本 花子'});
+      window.__taiyoTestHooks.mirror = async (email, v) => { window.__mirrored = {email, ...v}; window.__setAccount({status: 'member', user: {email, name: v.name}, office: v.office, name: v.name, isAdmin: true}); };
+    });
+    await m.goto('http://localhost:5198/index.html');
+    await inApp(m).waitFor({timeout: 15000});
+    assert.deepEqual(await m.evaluate(() => window.__mirrored), {email: USER.email, office: '行橋', name: '見本 花子'});
+    assert.equal(await gate(m).count(), 0);
+    await ph.ctx.close();
+    // 管理者でない人は写せない（管理者に伝える知らせのまま）
+    const st = await context({viewport: {width: 1280, height: 860}}, {status: 'none', user: USER, isAdmin: false});
+    await st.page.addInitScript(() => {
+      window.__taiyoTestHooks.state = async () => ({approved: true, branchName: '行橋営業所', office: '行橋', name: '見本 花子'});
+      window.__taiyoTestHooks.mirror = async () => { window.__mirrored = true; };
+    });
+    await st.page.goto('http://localhost:5198/index.html');
+    await gate(st.page).getByText(/承認されています/).waitFor();
+    assert.equal(await st.page.evaluate(() => window.__mirrored ?? null), null);
+    await st.ctx.close();
+    log('受注残で承認済み・まだ写っていない：管理者なら自分で写して入る／管理者でない人は知らせのまま OK');
+  }
   console.log('e2e-login-gate OK');
 } finally {
   await browser.close();

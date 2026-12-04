@@ -490,7 +490,7 @@ const readAccessState = async (email) => {
     return r.json();
   };
   const member = await read('members').catch(() => null);
-  if (member) return { approved: true, branchName: firestoreStr(member, 'branchName') };
+  if (member) return { approved: true, branchName: firestoreStr(member, 'branchName'), office: firestoreStr(member, 'branchId'), name: firestoreStr(member, 'name') };
   const req = await read('accessRequests').catch(() => null);
   return req ? { requested: true, branchName: firestoreStr(req, 'branchName') } : null;
 };
@@ -499,6 +499,33 @@ const sendAccessRequest = async (email, name, branchName) => {
   const fields = { email: { stringValue: email }, name: { stringValue: String(name || '').trim().slice(0, 50) }, branchName: { stringValue: branchName }, requestedAt: { stringValue: new Date().toISOString() } };
   const r = await firestoreFetch(`accessRequests/${encodeURIComponent(email)}`, { method: 'PATCH', body: JSON.stringify({ fields }) });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
+};
+// 受注残・進捗管理で承認された人（Firestore の members）を、このアプリの承認（Realtime Database の members）に写す。
+// 前は受注残・進捗管理の「利用者の管理」を開いたときだけ写していたので、それまでスマホなどで入れなかった（2026-12-04 ユーザーの報告「携帯では開きません」）。
+// 書けるのは管理者（admins）だけ（ルール）。管理者がこのアプリを開くと、自分の分（入口の画面）・みんなの分（中に入ったとき）を写す
+const mirrorMemberToRtdb = async (email, m) => {
+  if (!email || !m || !m.office) return false;
+  const v = { office: String(m.office).slice(0, 20), name: String(m.name || '').slice(0, 50), email };
+  if (testHooks()) { if (testHooks().mirror) await testHooks().mirror(email, v); return true; }
+  if (!firebaseDB) return false;
+  await dbSet(dbRef(firebaseDB, `members/${rtdbEmailKey(email)}`), v);
+  return true;
+};
+const mirrorAllMembers = async () => {
+  if (testHooks() || !firebaseAuth || !firebaseAuth.currentUser) return 0;
+  let n = 0, pageToken = '';
+  for (let i = 0; i < 20; i++) {
+    const r = await firestoreFetch(`members?pageSize=300${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`);
+    if (!r.ok) break;
+    const j = await r.json();
+    for (const d of j.documents || []) {
+      const email = firestoreStr(d, 'email') || decodeURIComponent(String(d.name || '').split('/').pop());
+      if (await mirrorMemberToRtdb(email, { office: firestoreStr(d, 'branchId'), name: firestoreStr(d, 'name') }).catch(() => false)) n++;
+    }
+    if (!j.nextPageToken) break;
+    pageToken = j.nextPageToken;
+  }
+  return n;
 };
 const loginErrorText = (e) => {
   const c = String((e && e.code) || '');
@@ -528,6 +555,11 @@ function GoogleGate({ account, defaultOffice }) {
     readAccessState(email).then(s => { if (alive) setState(s); }, () => {});
     return () => { alive = false; };
   }, [account.status, email]);
+  // 管理者が自分の承認を写す（写せば members が変わり、この画面は自動で中に入る）
+  useEffect(() => {
+    if (account.status !== 'none' || !account.isAdmin || !email || !(state && state.approved && state.office)) return;
+    mirrorMemberToRtdb(email, state).catch(() => {});
+  }, [account.status, account.isAdmin, email, state]);
   const login = async () => {
     setError(''); setBusy(true);
     try { await googleLogin(); } catch (e) { setError(loginErrorText(e)); } finally { setBusy(false); }
@@ -6395,6 +6427,14 @@ function App() {
       setTimeout(() => handleExcel('doc'), 80);
     }
   }, [pendingExcelProp, currentProposalId]);
+
+  // 管理者が中に入ったら、受注残・進捗管理で承認された人をみな、このアプリの承認に写す（1回だけ。ほかの人がスマホなどで待たずに入れる）
+  const mirroredRef = useRef(false);
+  useEffect(() => {
+    if (mirroredRef.current || cloudAccount.status !== 'member' || !cloudAccount.isAdmin) return;
+    mirroredRef.current = true;
+    mirrorAllMembers().catch(() => {});
+  }, [cloudAccount.status, cloudAccount.isAdmin]);
 
   if (gateOn && !gateEnter) return <GoogleGate account={cloudAccount} defaultOffice={portalSessionOfficeShort()} />;
   if (!loginInfo) return <LoginScreen onLogin={handleLogin} />;
