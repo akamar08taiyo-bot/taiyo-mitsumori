@@ -126,6 +126,48 @@ try {
     log('つながらなくても前に確かめた端末は入れる・確かめたことのない端末は入れない OK');
   }
 
+  // ---------------- 承認の確かめが返ってこない（ユーザーの「確かめていますからうごきません」2026-12-04）：REST で1回読み、理由を出す・読めたら進む
+  {
+    const probe = async (answer) => {
+      const c = await context({viewport: {width: 1366, height: 860}}, {status: 'checking', user: USER, probe: true});
+      const seen = [];
+      await c.ctx.route(/firebasedatabase\.app\/members\//, (r) => {
+        seen.push(r.request().url());
+        return answer === 'abort' ? r.abort() : r.fulfill({status: answer.status, contentType: 'application/json', headers: {'access-control-allow-origin': '*'}, body: answer.body});
+      });
+      await c.page.goto('http://localhost:5198/');
+      return {...c, seen};
+    };
+    for (const [answer, problem, text] of [
+      [{status: 404, body: '{"error":"404 Not Found"}'}, 'nodb', /まだ作られていません/],
+      [{status: 401, body: '{"error":"Permission denied"}'}, 'rules', /ルールがまだ公開されていません/],
+      [{status: 404, body: '{"error":"Database lives in a different region. Please change your database URL to https://example.invalid"}'}, 'region', /場所がシンガポール/],
+      ['abort', 'network', /つながりません/],
+      [{status: 500, body: '{"error":"x"}'}, 'http', /コード 500/],
+    ]) {
+      const c = await probe(answer);
+      const box = gate(c.page).locator(`[data-gate-problem="${problem}"]`);
+      await box.waitFor({timeout: 15000});
+      assert.match(await box.innerText(), text);
+      assert.equal(await gate(c.page).getByText('確かめています…').count(), 0, '理由を出したら「確かめています…」は出さない');
+      await box.getByRole('button', {name: '開き直す'}).waitFor();
+      assert.match(c.seen[0], /\/members\/mihon%40example%2Ccom\.json\?auth=test$/, `自分の承認だけを読む ${c.seen[0]}`);
+      assert.equal(await inApp(c.page).count(), 0);
+      if (problem === 'nodb') await c.page.screenshot({path: join(out, 'gate-5-problem.png')});
+      await c.ctx.close();
+    }
+    // REST で承認が読めたら、そのまま入る
+    const ok = await probe({status: 200, body: JSON.stringify({office: '行橋', name: '見本 花子（承認）', email: USER.email})});
+    await inApp(ok.page).waitFor({timeout: 15000});
+    assert.equal((await login(ok.page)).officeCode, '行橋');
+    await ok.ctx.close();
+    // 承認がない（null）と読めたら、申請の画面
+    const none = await probe({status: 200, body: 'null'});
+    await gate(none.page).getByText('このアカウントはまだ承認されていません').waitFor({timeout: 15000});
+    await none.ctx.close();
+    log('確かめが返ってこない → 理由を出す（まだない・ルール・場所・つながらない）／読めたら入る・申請へ OK');
+  }
+
   // ---------------- 承認を取り消された人は入れない（members が消える）
   await t.evaluate((u) => window.__setAccount({status: 'none', user: u}), USER);
   await gate(t).getByText('このアカウントはまだ承認されていません').waitFor({timeout: 15000});

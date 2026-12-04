@@ -398,29 +398,60 @@ const officeFileMeta = (m) => { const { data, ...meta } = officeFileRecord(m); r
 // SDK には shallow 読込が無いため、ここだけ REST を使う。
 // === Google ログインと承認（members/<メール>・admins/<メール>。承認は受注残・進捗管理の「利用者の管理」） ===
 // status: checking＝確かめ中 / out＝ログインしていない / none＝承認されていない / member＝使える / unavailable＝Firebase につながらない
+// 承認の確かめ（members/<メール>）が返ってこないとき（ユーザーの「確かめていますからうごきません」2026-12-04）：同じものを REST で1回読み、
+// 読めたらその答えで進み、読めなければ理由（problem）を入口の画面に出す。
+//   network＝つながらない / nodb＝Realtime Database がまだない / region＝場所がちがう / rules＝ルールがまだ公開されていない / http＝そのほか
+const MEMBER_PROBE_MS = 8000;
+const probeMember = async (email, token) => {
+  try {
+    const r = await fetch(`${firebaseConfig.databaseURL}/members/${encodeURIComponent(rtdbEmailKey(email))}.json?auth=${encodeURIComponent(token)}`, { cache: 'no-store' });
+    const text = await r.text();
+    if (r.ok) { let m = null; try { m = JSON.parse(text); } catch {} return { member: m && m.office ? m : null }; }
+    if (/different region|change your database URL/i.test(text)) return { problem: 'region' };
+    if (r.status === 401 || r.status === 403) return { problem: 'rules' };
+    if (r.status === 404) return { problem: 'nodb' };
+    return { problem: 'http', problemCode: r.status };
+  } catch { return { problem: 'network' }; }
+};
 function useCloudAccount(readyTick) {
   const [acc, setAcc] = useState({ status: 'checking', user: null, office: '', name: '', isAdmin: false });
   useEffect(() => {
+    // まだ確かめ中のときだけ、REST の答えを使う（そのあいだにふつうの答えが届いていれば、そちらが正）
+    const applyProbe = (res) => setAcc(a => {
+      if (a.status !== 'checking') return a;
+      if (res.member) return { ...a, status: 'member', office: res.member.office, name: res.member.name || '', problem: '' };
+      if ('member' in res) return { ...a, status: 'none', problem: '' };
+      return { ...a, problem: res.problem, problemCode: res.problemCode };
+    });
     // テスト（localhost だけ）：window.__taiyoTestAccount の状態を使う（本番の Firebase にはつながない）
     if (testAccount()) {
-      const apply = () => setAcc({ status: 'checking', user: null, office: '', name: '', isAdmin: false, ...testAccount() });
+      let t = null;
+      const apply = () => {
+        const { probe, ...rest } = testAccount();
+        setAcc({ status: 'checking', user: null, office: '', name: '', isAdmin: false, ...rest });
+        clearTimeout(t);
+        // probe＝確かめが返ってこないときの REST を試す（テストが databaseURL への通信を受ける）
+        if (probe && rest.user) t = setTimeout(() => probeMember(rest.user.email, 'test').then(applyProbe), 300);
+      };
       apply();
       window.addEventListener('taiyo-test-account', apply);
-      return () => window.removeEventListener('taiyo-test-account', apply);
+      return () => { clearTimeout(t); window.removeEventListener('taiyo-test-account', apply); };
     }
     if (!firebaseAuth || !firebaseDB) { setAcc(a => ({ ...a, status: 'unavailable' })); return undefined; }
-    let offMember = null, offAdmin = null;
-    const stopWatch = () => { if (offMember) offMember(); if (offAdmin) offAdmin(); offMember = offAdmin = null; };
+    let offMember = null, offAdmin = null, probeTimer = null;
+    const stopWatch = () => { if (offMember) offMember(); if (offAdmin) offAdmin(); offMember = offAdmin = null; clearTimeout(probeTimer); };
     const unsub = onAuthStateChanged(firebaseAuth, (u) => {
       stopWatch();
       if (u && !isGoogleUser(u)) { signOut(firebaseAuth).catch(() => {}); return; }
       if (!u) { setAcc({ status: 'out', user: null, office: '', name: '', isAdmin: false }); return; }
       const k = rtdbEmailKey(u.email);
       setAcc({ status: 'checking', user: { email: u.email, name: u.displayName || '' }, office: '', name: '', isAdmin: false });
+      probeTimer = setTimeout(() => { u.getIdToken().then(token => probeMember(u.email, token)).then(applyProbe, () => applyProbe({ problem: 'network' })); }, MEMBER_PROBE_MS);
       offMember = onValue(dbRef(firebaseDB, `members/${k}`), snap => {
+        clearTimeout(probeTimer);
         const m = snap.val();
-        setAcc(a => ({ ...a, status: m && m.office ? 'member' : 'none', office: (m && m.office) || '', name: (m && m.name) || '' }));
-      }, () => setAcc(a => ({ ...a, status: 'none', office: '', name: '' })));
+        setAcc(a => ({ ...a, status: m && m.office ? 'member' : 'none', office: (m && m.office) || '', name: (m && m.name) || '', problem: '' }));
+      }, () => { clearTimeout(probeTimer); setAcc(a => ({ ...a, status: 'none', office: '', name: '', problem: '' })); });
       offAdmin = onValue(dbRef(firebaseDB, `admins/${k}`), snap => setAcc(a => ({ ...a, isAdmin: snap.exists() })), () => setAcc(a => ({ ...a, isAdmin: false })));
     });
     return () => { unsub(); stopWatch(); };
@@ -476,6 +507,13 @@ const loginErrorText = (e) => {
   if (c.includes('unauthorized-domain')) return 'このサイトはまだログインの許可がありません。管理者に連絡してください。';
   return 'ログインできませんでした。もう一度お試しください。';
 };
+// 承認の確かめが返ってこないときに出す理由（probeMember の problem）
+const GATE_PROBLEM_TEXT = {
+  network: '承認を確かめる所（Firebase の Realtime Database）につながりません。インターネットを確かめて、開き直してください。',
+  nodb: '承認を確かめる所（Firebase の Realtime Database）がまだ作られていません。管理者が Firebase の管理画面で作ってください（場所はシンガポール）。',
+  region: 'Firebase の Realtime Database の場所がシンガポール（asia-southeast1）ではないため、つながりません。管理者に連絡してください。',
+  rules: 'Firebase の Realtime Database のルールがまだ公開されていません。管理者が Firebase の管理画面でルールを貼って「公開」を押してください。',
+};
 function GoogleGate({ account, defaultOffice }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -511,7 +549,13 @@ function GoogleGate({ account, defaultOffice }) {
           <p className="mt-2 text-sm text-slate-600">Google アカウントでログインします（受注残・進捗管理、申請書・見積書作成と同じアカウント）。管理者が承認した人だけが使えます。</p>
         </div>
         {account.user && <p className="text-xs text-slate-500 break-all">ログイン中：{account.user.email}　<button type="button" className="underline" onClick={() => googleLogout()}>別のアカウントでログインする</button></p>}
-        {(account.status === 'checking' || account.status === 'member') && <p className="text-sm text-slate-600" role="status">確かめています…</p>}
+        {(account.status === 'checking' || account.status === 'member') && !account.problem && <p className="text-sm text-slate-600" role="status">確かめています…</p>}
+        {account.status === 'checking' && account.problem && (
+          <div className="space-y-3" role="alert" data-gate-problem={account.problem}>
+            <p className="text-sm rounded-lg border border-rose-200 bg-rose-50 p-3 text-rose-800">{GATE_PROBLEM_TEXT[account.problem] || `確かめられませんでした（コード ${account.problemCode || '?'}）。少し待ってから開き直してください。`}</p>
+            <button type="button" className={`${btn} bg-white border border-slate-300 text-slate-700`} onClick={() => window.location.reload()}>開き直す</button>
+          </div>
+        )}
         {account.status === 'unavailable' && (
           <div className="space-y-3">
             <p className="text-sm text-rose-700">つながりませんでした。インターネットを確かめて、開き直してください。</p>
