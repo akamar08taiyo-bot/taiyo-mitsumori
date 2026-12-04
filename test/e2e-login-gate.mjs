@@ -1,0 +1,147 @@
+// 見積・提案書作成：最初に Google でログインする入口（ユーザーの指示「こちらのアプリも、同様のログインにしてください」2026-12-04）を確かめる。
+//   ログインしていない → 入口だけ（中の画面は出ない）→ Google でログイン → 承認されていない → 営業所とお名前で申請 → 承認待ち
+//   → 承認される（members の office・name）→ 自動で中に入る。営業所は「行橋」（前と同じ置き場所＝同じ営業所の仕切り・共有見積が見える）、名前は承認の名前
+//   → 開き直してもすぐ入る → つながらなくても、この端末で確かめた人は入れる → ログアウトで入口へ
+// 本番の Firebase にはつながない（localhost 以外の通信は止める。承認の状態は window.__taiyoTestAccount・__taiyoTestHooks で渡す）。
+//   npm run build && node test/e2e-login-gate.mjs <出力フォルダ>
+import {createServer} from 'node:http';
+import {readFileSync, mkdirSync} from 'node:fs';
+import {join} from 'node:path';
+import assert from 'node:assert/strict';
+const {chromium, devices} = await import(process.env.PLAYWRIGHT ?? '/opt/node-tools/node_modules/playwright/index.mjs');
+const out = process.argv[2] ?? 'e2e-out';
+mkdirSync(out, {recursive: true});
+const root = new URL('../', import.meta.url).pathname;
+const server = createServer((req, res) => {
+  const p = (req.url || '/').split('?')[0];
+  const file = p === '/' ? 'index.html' : p.replace(/^\//, '');
+  try {
+    const body = readFileSync(join(root, file));
+    res.writeHead(200, {'content-type': file.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8'});
+    res.end(body);
+  } catch { res.writeHead(404); res.end(); }
+});
+await new Promise((r) => server.listen(5198, r));
+const browser = await chromium.launch();
+const USER = {email: 'mihon@example.com', name: '見本 花子'};
+const errors = [];
+const log = (...a) => console.log('•', ...a);
+
+async function context(options, account) {
+  const ctx = await browser.newContext({locale: 'ja-JP', ...options});
+  await ctx.route('**/*', (r) => (r.request().url().startsWith('http://localhost') ? r.continue() : r.abort()));
+  await ctx.addInitScript(([acc, user]) => {
+    localStorage.setItem('__forceLoginGate', '1');
+    localStorage.setItem('taiyo_portal_session', JSON.stringify({office: '行橋営業所'}));
+    localStorage.setItem('taiyo_guide_seen_v1', '1');
+    window.__requests = [];
+    window.__taiyoTestAccount = JSON.parse(sessionStorage.getItem('__acc') || 'null') || acc;
+    const set = (a) => { window.__taiyoTestAccount = a; sessionStorage.setItem('__acc', JSON.stringify(a)); window.dispatchEvent(new Event('taiyo-test-account')); };
+    window.__setAccount = set;
+    window.__taiyoTestHooks = {
+      login: async () => set({status: 'none', user}),
+      logout: async () => set({status: 'out', user: null}),
+      state: async () => (window.__requests.length ? {requested: true, branchName: window.__requests[0].branchName} : null),
+      request: async (email, name, branchName) => { window.__requests.push({email, name, branchName}); },
+    };
+  }, [account, USER]);
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('dialog', (d) => d.accept());
+  return {ctx, page};
+}
+const gate = (p) => p.getByRole('main', {name: 'ログイン'});
+const login = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('taiyo_login_v1') || 'null'));
+const inApp = (p) => p.locator('button', {hasText: 'その他'}).first();
+
+try {
+  // ---------------- パソコン：初めて → ログイン → 申請 → 承認されると自動で入る
+  const pc = await context({viewport: {width: 1366, height: 860}}, {status: 'out', user: null});
+  const p = pc.page;
+  await p.goto('http://localhost:5198/');
+  await gate(p).getByRole('button', {name: 'Google でログイン'}).waitFor({timeout: 30000});
+  assert.equal(await inApp(p).count(), 0, 'ログインするまで中の画面は出さない');
+  assert.equal(await p.getByText('パスワード').count(), 0, '前の「営業所・名前・パスワード」の画面は出さない');
+  await p.screenshot({path: join(out, 'gate-1-out.png')});
+  await gate(p).getByRole('button', {name: 'Google でログイン'}).click();
+  await gate(p).getByText('このアカウントはまだ承認されていません').waitFor();
+  assert.match(await gate(p).innerText(), /ログイン中：mihon@example\.com/);
+  assert.equal(await gate(p).getByLabel('営業所').inputValue(), '行橋営業所', 'ポータルで選んだ営業所が初めから入る');
+  assert.equal(await gate(p).getByLabel('お名前').inputValue(), '見本 花子', 'Google の名前が初めから入る');
+  await gate(p).getByRole('button', {name: '利用を申請'}).click();
+  await gate(p).getByText(/申請しました（行橋営業所・承認待ち）/).waitFor();
+  assert.deepEqual(await p.evaluate(() => window.__requests), [{email: USER.email, name: '見本 花子', branchName: '行橋営業所'}]);
+  assert.equal(await inApp(p).count(), 0, '承認待ちでは中に入れない');
+  await p.screenshot({path: join(out, 'gate-2-requested.png')});
+  log('ログインしていない → 入口だけ・申請 → 承認待ち OK');
+
+  // 管理者が承認する（members/<メール> に office・name）→ この画面のまま入る
+  await p.evaluate((u) => window.__setAccount({status: 'member', user: u, office: '行橋', name: '見本 花子（承認）'}), USER);
+  await inApp(p).waitFor({timeout: 15000});
+  assert.equal(await gate(p).count(), 0);
+  const li = await login(p);
+  assert.equal(li.officeCode, '行橋', '営業所の置き場所は前と同じ「行橋」（同じ営業所の仕切り・共有見積が見える）');
+  assert.equal(li.office, '行橋営業所');
+  assert.equal(li.userName, '見本 花子（承認）', '名前は承認の名前');
+  assert.equal(li.email, USER.email);
+  await p.keyboard.press('Escape');
+  await p.screenshot({path: join(out, 'gate-3-in.png')});
+  log('承認されると自動で中に入る（営業所 行橋・承認の名前）OK');
+
+  // 開き直すと、入口を出さずに入る
+  await p.reload();
+  await inApp(p).waitFor({timeout: 30000});
+  assert.equal(await gate(p).count(), 0);
+  log('開き直すとすぐ入る OK');
+
+  // ---------------- タブレット（iPad）：同じアカウント（もう承認されている）→ ログインするとすぐ入る
+  const tab = await context({...devices['iPad (gen 7)']}, {status: 'out', user: null});
+  const t = tab.page;
+  await t.goto('http://localhost:5198/');
+  await t.evaluate(() => { window.__taiyoTestHooks.login = async () => window.__setAccount({status: 'member', user: {email: 'mihon@example.com', name: '見本 花子'}, office: '行橋', name: '見本 花子（承認）'}); });
+  await gate(t).getByRole('button', {name: 'Google でログイン'}).tap();
+  await inApp(t).waitFor({timeout: 15000});
+  assert.equal((await login(t)).officeCode, '行橋');
+  const w = await t.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+  await t.screenshot({path: join(out, 'gate-4-ipad.png')});
+  log(`タブレットで同じアカウント → すぐ入る OK（幅 ${w}）`);
+
+  // ---------------- つながらない：この端末で承認を確かめた人は入れる / 確かめたことがない端末は入れない
+  {
+    const state = await pc.ctx.storageState();
+    const off = await browser.newContext({viewport: {width: 1366, height: 860}, locale: 'ja-JP', storageState: state});
+    await off.route('**/*', (r) => (r.request().url().startsWith('http://localhost') ? r.continue() : r.abort()));
+    await off.addInitScript(() => { window.__taiyoTestAccount = {status: 'unavailable', user: null}; });
+    const o = await off.newPage();
+    o.on('pageerror', (e) => errors.push(String(e)));
+    await o.goto('http://localhost:5198/');
+    await inApp(o).waitFor({timeout: 30000});
+    assert.equal(await gate(o).count(), 0);
+    await off.close();
+    const fresh = await context({viewport: {width: 1366, height: 860}}, {status: 'unavailable', user: null});
+    await fresh.page.goto('http://localhost:5198/');
+    await gate(fresh.page).getByText(/つながりませんでした/).waitFor({timeout: 30000});
+    assert.equal(await inApp(fresh.page).count(), 0);
+    await fresh.ctx.close();
+    log('つながらなくても前に確かめた端末は入れる・確かめたことのない端末は入れない OK');
+  }
+
+  // ---------------- 承認を取り消された人は入れない（members が消える）
+  await t.evaluate((u) => window.__setAccount({status: 'none', user: u}), USER);
+  await gate(t).getByText('このアカウントはまだ承認されていません').waitFor({timeout: 15000});
+  log('承認を取り消されると入口に戻る OK');
+
+  // ---------------- ログアウト → 入口
+  await inApp(p).click();
+  await p.getByRole('button', {name: 'ログアウト'}).click();
+  await gate(p).getByRole('button', {name: 'Google でログイン'}).waitFor({timeout: 15000});
+  assert.equal(await inApp(p).count(), 0);
+  assert.equal(await login(p), null);
+  log('ログアウトすると入口 OK');
+
+  assert.deepEqual(errors, []);
+  console.log('e2e-login-gate OK');
+} finally {
+  await browser.close();
+  server.close();
+}

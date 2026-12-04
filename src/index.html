@@ -399,21 +399,28 @@ const officeFileMeta = (m) => { const { data, ...meta } = officeFileRecord(m); r
 // === Google ログインと承認（members/<メール>・admins/<メール>。承認は受注残・進捗管理の「利用者の管理」） ===
 // status: checking＝確かめ中 / out＝ログインしていない / none＝承認されていない / member＝使える / unavailable＝Firebase につながらない
 function useCloudAccount(readyTick) {
-  const [acc, setAcc] = useState({ status: 'checking', user: null, office: '', isAdmin: false });
+  const [acc, setAcc] = useState({ status: 'checking', user: null, office: '', name: '', isAdmin: false });
   useEffect(() => {
+    // テスト（localhost だけ）：window.__taiyoTestAccount の状態を使う（本番の Firebase にはつながない）
+    if (testAccount()) {
+      const apply = () => setAcc({ status: 'checking', user: null, office: '', name: '', isAdmin: false, ...testAccount() });
+      apply();
+      window.addEventListener('taiyo-test-account', apply);
+      return () => window.removeEventListener('taiyo-test-account', apply);
+    }
     if (!firebaseAuth || !firebaseDB) { setAcc(a => ({ ...a, status: 'unavailable' })); return undefined; }
     let offMember = null, offAdmin = null;
     const stopWatch = () => { if (offMember) offMember(); if (offAdmin) offAdmin(); offMember = offAdmin = null; };
     const unsub = onAuthStateChanged(firebaseAuth, (u) => {
       stopWatch();
       if (u && !isGoogleUser(u)) { signOut(firebaseAuth).catch(() => {}); return; }
-      if (!u) { setAcc({ status: 'out', user: null, office: '', isAdmin: false }); return; }
+      if (!u) { setAcc({ status: 'out', user: null, office: '', name: '', isAdmin: false }); return; }
       const k = rtdbEmailKey(u.email);
-      setAcc({ status: 'checking', user: { email: u.email, name: u.displayName || '' }, office: '', isAdmin: false });
+      setAcc({ status: 'checking', user: { email: u.email, name: u.displayName || '' }, office: '', name: '', isAdmin: false });
       offMember = onValue(dbRef(firebaseDB, `members/${k}`), snap => {
         const m = snap.val();
-        setAcc(a => ({ ...a, status: m && m.office ? 'member' : 'none', office: (m && m.office) || '' }));
-      }, () => setAcc(a => ({ ...a, status: 'none', office: '' })));
+        setAcc(a => ({ ...a, status: m && m.office ? 'member' : 'none', office: (m && m.office) || '', name: (m && m.name) || '' }));
+      }, () => setAcc(a => ({ ...a, status: 'none', office: '', name: '' })));
       offAdmin = onValue(dbRef(firebaseDB, `admins/${k}`), snap => setAcc(a => ({ ...a, isAdmin: snap.exists() })), () => setAcc(a => ({ ...a, isAdmin: false })));
     });
     return () => { unsub(); stopWatch(); };
@@ -421,11 +428,124 @@ function useCloudAccount(readyTick) {
   return acc;
 }
 const googleLogin = async () => {
+  if (testHooks()) return testHooks().login();
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   return signInWithPopup(firebaseAuth, provider);
 };
-const googleLogout = () => (firebaseAuth ? signOut(firebaseAuth) : Promise.resolve());
+const googleLogout = () => (testHooks() ? testHooks().logout() : firebaseAuth ? signOut(firebaseAuth) : Promise.resolve());
+
+// === Google ログインの入口（ユーザーの指示「こちらのアプリも、同様のログインにしてください」2026-12-04。申請書・見積書作成・受注残と同じ） ===
+// 最初に Google でログイン → 承認されていなければ「利用を申請」（受注残・進捗管理の「利用者の管理」で承認）→ 承認されると自動で中に入る。
+// 営業所と名前は承認（members/<メール> の office・name）から決める（前の「営業所・名前・パスワード」の画面は出さない）。
+// localhost（開発・テスト）では出さない（localStorage の __forceLoginGate=1 で出す）
+const isLocalHost = () => { try { return ['localhost', '127.0.0.1'].includes(window.location.hostname); } catch { return false; } };
+const loginGateEnabled = () => { if (!isLocalHost()) return true; try { return localStorage.getItem('__forceLoginGate') === '1'; } catch { return false; } };
+const testAccount = () => (isLocalHost() && typeof window !== 'undefined' && window.__taiyoTestAccount) || null;
+const testHooks = () => (isLocalHost() && typeof window !== 'undefined' && window.__taiyoTestHooks) || null;
+// 申請（accessRequests/<メール>）と承認（members/<メール>）は Firestore にある（受注残・進捗管理と同じ）。このアプリは Firestore の部品を持たないので、REST で読む・書く
+const FIRESTORE_DOCS = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents`;
+const firestoreFetch = async (path, init = {}) => {
+  const token = await firebaseAuth.currentUser.getIdToken();
+  return fetch(`${FIRESTORE_DOCS}/${path}`, { ...init, cache: 'no-store', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
+};
+const firestoreStr = (doc, key) => (doc && doc.fields && doc.fields[key] && doc.fields[key].stringValue) || '';
+// 自分の申請・Firestore の承認を読む（読めない・ないときは null）
+const readAccessState = async (email) => {
+  if (testHooks()) return testHooks().state(email);
+  const read = async (coll) => {
+    const r = await firestoreFetch(`${coll}/${encodeURIComponent(email)}`);
+    if (!r.ok) return null;
+    return r.json();
+  };
+  const member = await read('members').catch(() => null);
+  if (member) return { approved: true, branchName: firestoreStr(member, 'branchName') };
+  const req = await read('accessRequests').catch(() => null);
+  return req ? { requested: true, branchName: firestoreStr(req, 'branchName') } : null;
+};
+const sendAccessRequest = async (email, name, branchName) => {
+  if (testHooks()) return testHooks().request(email, name, branchName);
+  const fields = { email: { stringValue: email }, name: { stringValue: String(name || '').trim().slice(0, 50) }, branchName: { stringValue: branchName }, requestedAt: { stringValue: new Date().toISOString() } };
+  const r = await firestoreFetch(`accessRequests/${encodeURIComponent(email)}`, { method: 'PATCH', body: JSON.stringify({ fields }) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+};
+const loginErrorText = (e) => {
+  const c = String((e && e.code) || '');
+  if (c.includes('popup-closed') || c.includes('cancelled-popup')) return '';
+  if (c.includes('popup-blocked')) return 'ログインの小さな画面が止められました。ブラウザの「ポップアップを許可」にしてから、もう一度押してください。';
+  if (c.includes('unauthorized-domain')) return 'このサイトはまだログインの許可がありません。管理者に連絡してください。';
+  return 'ログインできませんでした。もう一度お試しください。';
+};
+function GoogleGate({ account, defaultOffice }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [state, setState] = useState(null); // 申請・Firestore の承認
+  const [office, setOffice] = useState(defaultOffice ? defaultOffice + '営業所' : '');
+  const [name, setName] = useState('');
+  const email = account.user && account.user.email;
+  useEffect(() => { setName((account.user && account.user.name) || ''); }, [email]);
+  useEffect(() => {
+    if (account.status !== 'none' || !email) { setState(null); return undefined; }
+    let alive = true;
+    readAccessState(email).then(s => { if (alive) setState(s); }, () => {});
+    return () => { alive = false; };
+  }, [account.status, email]);
+  const login = async () => {
+    setError(''); setBusy(true);
+    try { await googleLogin(); } catch (e) { setError(loginErrorText(e)); } finally { setBusy(false); }
+  };
+  const request = async () => {
+    if (!office || !name.trim()) { setError('営業所とお名前を入れてください'); return; }
+    setError(''); setBusy(true);
+    try { await sendAccessRequest(email, name, office); setState({ requested: true, branchName: office }); }
+    catch { setError('申請できませんでした。もう一度お試しください。'); }
+    finally { setBusy(false); }
+  };
+  const btn = 'w-full py-3 rounded-lg text-base font-bold disabled:opacity-60';
+  return (
+    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 font-sans text-slate-800">
+      <div className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 p-6 sm:p-8 space-y-5" role="main" aria-label="ログイン">
+        <div>
+          <div className="text-xs font-bold text-blue-700">太陽シルバーサービス</div>
+          <h1 className="text-2xl font-extrabold text-slate-900">見積・提案書作成</h1>
+          <p className="mt-2 text-sm text-slate-600">Google アカウントでログインします（受注残・進捗管理、申請書・見積書作成と同じアカウント）。管理者が承認した人だけが使えます。</p>
+        </div>
+        {account.user && <p className="text-xs text-slate-500 break-all">ログイン中：{account.user.email}　<button type="button" className="underline" onClick={() => googleLogout()}>別のアカウントでログインする</button></p>}
+        {(account.status === 'checking' || account.status === 'member') && <p className="text-sm text-slate-600" role="status">確かめています…</p>}
+        {account.status === 'unavailable' && (
+          <div className="space-y-3">
+            <p className="text-sm text-rose-700">つながりませんでした。インターネットを確かめて、開き直してください。</p>
+            <button type="button" className={`${btn} bg-white border border-slate-300 text-slate-700`} onClick={() => window.location.reload()}>開き直す</button>
+          </div>
+        )}
+        {account.status === 'out' && <button type="button" disabled={busy} onClick={login} className={`${btn} bg-blue-600 hover:bg-blue-700 text-white`}>Google でログイン</button>}
+        {account.status === 'none' && state && state.approved && (
+          <p className="text-sm rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-900" role="status">承認されています（{state.branchName}）。このアプリで使えるようになるまで、管理者が受注残・進捗管理の「利用者の管理」を一度開く必要があります。管理者に伝えてください。開いてもらえれば、この画面は自動で中に入ります。</p>
+        )}
+        {account.status === 'none' && state && state.requested && (
+          <p className="text-sm rounded-lg border border-blue-200 bg-blue-50 p-3 text-blue-900" role="status">申請しました（{state.branchName}・承認待ち）。管理者に「申請しました」と伝えてください。承認されると、この画面は自動で中に入ります。</p>
+        )}
+        {account.status === 'none' && !(state && (state.approved || state.requested)) && (
+          <div className="space-y-3" aria-label="利用の申請">
+            <p className="text-sm font-bold text-slate-800">このアカウントはまだ承認されていません。利用を申請してください。</p>
+            <label className="block text-xs font-bold text-slate-600">営業所
+              <select value={office} onChange={e => setOffice(e.target.value)} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-base">
+                <option value="">選んでください</option>
+                {OFFICE_MASTER.map(o => <option key={o.name} value={o.name}>{o.name}</option>)}
+              </select>
+            </label>
+            <label className="block text-xs font-bold text-slate-600">お名前
+              <input value={name} onChange={e => setName(e.target.value)} placeholder="例：見本 太郎" className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-base" />
+            </label>
+            <button type="button" disabled={busy} onClick={request} className={`${btn} bg-blue-600 hover:bg-blue-700 text-white`}>利用を申請</button>
+          </div>
+        )}
+        {error && <p className="text-sm text-rose-700" role="alert">{error}</p>}
+        <a href="https://akamar08taiyo-bot.github.io/taiyo-portal/" className="block text-center text-xs text-slate-500 underline">← 業務アプリポータルへ戻る</a>
+      </div>
+    </div>
+  );
+}
 // 営業所の名前の表記ゆれ（「行橋」「行橋営業所」）は同じ営業所（ルールも両方を通す）
 const sameOffice = (a, b) => String(a || '').replace(/営業所$/, '').trim() === String(b || '').replace(/営業所$/, '').trim() && !!String(a || '').trim();
 
@@ -445,25 +565,48 @@ const migrateOfficeShared = async (officeCode, onProgress) => {
     if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
     return body && typeof body === 'object' ? Object.keys(body) : [];
   };
-  const short = String(officeCode || '').replace(/営業所$/, '').trim();
-  const variants = [...new Set([short, short + '営業所', String(officeCode || '').trim()].filter(Boolean))];
+  // 写す先は、このアプリが読む営業所の名前（loginInfo.officeCode。「行橋」）だけ。前の所の表記ゆれ（「行橋」「行橋営業所」）はみなここへ集める
+  // （ユーザーの指示「共有できる部分につきましては、継続して同じ営業所であれば仕切りや共有見積もりは確実にみれるようにしてください」2026-12-04。
+  //   前は表記ゆれごとに別の所へ写していたので、「行橋営業所」に置いてあった分はアプリから見えなかった）
+  const target = String(officeCode || '').trim();
+  const short = target.replace(/営業所$/, '').trim();
+  const variants = [...new Set([target, short, short + '営業所'].filter(Boolean))];
   let copied = 0, skipped = 0;
-  const copy = async (path) => {
-    const dst = dbRef(firebaseDB, path);
+  const tick = () => { copied++; if (onProgress) onProgress(`${copied} 件を写しました…`); };
+  const copyTo = async (src, dstPath) => {
+    const dst = dbRef(firebaseDB, dstPath);
     if ((await dbGet(dst)).exists()) { skipped++; return; }
-    const v = (await dbGet(dbRef(oldDb, path))).val();
+    const v = (await dbGet(dbRef(oldDb, src))).val();
     if (v === null || v === undefined) return;
     await dbSet(dst, v);
-    copied++;
-    if (onProgress) onProgress(`${copied} 件を写しました…`);
+    tick();
+  };
+  // 見積・フォルダの共有（office-shared/<営業所> の folders・savedProposals）：新しい所にもう共有があっても、無い分（id で比べる）を足す
+  const sharedRef = dbRef(firebaseDB, `office-shared/${target}`);
+  const cur = (await dbGet(sharedRef)).val() || {};
+  const folders = Array.isArray(cur.folders) ? [...cur.folders] : [];
+  const proposals = Array.isArray(cur.savedProposals) ? [...cur.savedProposals] : [];
+  const before = folders.length + proposals.length;
+  const addMissing = (list, items) => {
+    const ids = new Set(list.map(x => x && x.id).filter(Boolean));
+    for (const it of Array.isArray(items) ? items : []) { if (it && it.id && !ids.has(it.id)) { list.push(it); ids.add(it.id); } }
   };
   for (const v of variants) {
-    // 見積・フォルダの共有（1つのまとまり）
-    await copy(`office-shared/${v}`);
-    // ファイルの共有：本体は1件ずつ、目録も1件ずつ
+    const old = (await dbGet(dbRef(oldDb, `office-shared/${v}`))).val();
+    if (!old) continue;
+    addMissing(folders, old.folders);
+    addMissing(proposals, old.savedProposals);
+  }
+  const added = folders.length + proposals.length - before;
+  if (added > 0) {
+    await dbUpdate(sharedRef, { folders, savedProposals: proposals });
+    for (let i = 0; i < added; i++) tick();
+  }
+  // ファイルの共有（仕切り・チラシ・発注書・見積の添付）：本体も目録も1件ずつ。すでにあるものは上書きしない
+  for (const v of variants) {
     for (const base of Object.values(OFFICE_FILE_PATHS)) {
-      for (const k of await oldKeys(`${base}/${v}`)) await copy(`${base}/${v}/${k}`);
-      for (const k of await oldKeys(`${base}/${OFFICE_FILE_INDEX}/${v}`)) await copy(`${base}/${OFFICE_FILE_INDEX}/${v}/${k}`);
+      for (const k of await oldKeys(`${base}/${v}`)) { if (k !== OFFICE_FILE_INDEX) await copyTo(`${base}/${v}/${k}`, `${base}/${target}/${k}`); }
+      for (const k of await oldKeys(`${base}/${OFFICE_FILE_INDEX}/${v}`)) await copyTo(`${base}/${OFFICE_FILE_INDEX}/${v}/${k}`, `${base}/${OFFICE_FILE_INDEX}/${target}/${k}`);
     }
   }
   return { copied, skipped, offices: variants };
@@ -1579,6 +1722,8 @@ function App() {
     if (!confirm('ログアウトしますか？\n（入力中のデータはブラウザに残ります）')) return;
     try { localStorage.removeItem(STORAGE_KEYS.LOGIN); } catch {}
     setLoginInfo(null);
+    // Google ログインの版は Google からもログアウトする（入口の画面に戻る）
+    if (loginGateEnabled()) googleLogout().catch(() => {});
   };
 
   const [clientName, setClientName] = useState('');
@@ -2055,6 +2200,35 @@ function App() {
   const cloudOfficeOk = !loginInfo || sameOffice(loginInfo.officeCode, cloudAccount.office);
   const cloudSyncEnabled = cloudSyncWanted && cloudAccount.status === 'member' && cloudOfficeOk;
   const [migrateMsg, setMigrateMsg] = useState('');
+  // === Google ログインの入口（GoogleGate）。承認されたら、営業所・名前を承認から決めて自動で中に入る ===
+  const [gateOn] = useState(loginGateEnabled);
+  const gateEmail = cloudAccount.user && cloudAccount.user.email;
+  const gateOffice = String(cloudAccount.office || '').replace(/営業所$/, '').trim();
+  const gateName = String(cloudAccount.name || (cloudAccount.user && cloudAccount.user.name) || gateEmail || '').trim();
+  useEffect(() => {
+    if (!gateOn || cloudAccount.status !== 'member' || !gateEmail || !gateOffice) return;
+    if (loginInfo && loginInfo.google && loginInfo.email === gateEmail && loginInfo.officeCode === gateOffice && loginInfo.userName === gateName) return;
+    const master = OFFICE_MASTER.find(o => o.name === gateOffice + '営業所');
+    handleLogin({ office: master ? master.name : gateOffice + '営業所', officeCode: gateOffice, userName: gateName, masterFound: !!master, loggedInAt: Date.now(), google: true, email: gateEmail });
+  }, [gateOn, cloudAccount.status, gateEmail, gateOffice, gateName]);
+  // つながらない（オフライン）ときは、前にこの端末で承認を確かめた人だけ入れる（申請書・見積書作成と同じ）
+  const [gateSlow, setGateSlow] = useState(false);
+  useEffect(() => { if (cloudAccount.status !== 'checking') { setGateSlow(false); return undefined; } const t = setTimeout(() => setGateSlow(true), 5000); return () => clearTimeout(t); }, [cloudAccount.status]);
+  const gateKnown = !!(loginInfo && loginInfo.google);
+  const gateEnter = !gateOn
+    || (cloudAccount.status === 'member' && gateKnown && loginInfo.email === gateEmail && loginInfo.officeCode === gateOffice)
+    || ((cloudAccount.status === 'unavailable' || (cloudAccount.status === 'checking' && gateSlow)) && gateKnown && (!gateEmail || loginInfo.email === gateEmail));
+  // 営業所の共有（仕切り・共有見積など）を、前の Firebase から自動で写す（同じ営業所なら必ず見えるように。ユーザーの指示「共有できる部分につきましては、
+  // 継続して同じ営業所であれば仕切りや共有見積もりは確実にみれるようにしてください」2026-12-04）。この端末で営業所ごとに1回。無い分だけ足す（上書きしない）
+  useEffect(() => {
+    if (!gateOn || !cloudSyncEnabled || !loginInfo || !loginInfo.officeCode || testAccount()) return;
+    const flag = `taiyo_shared_moved_v2_${loginInfo.officeCode}`;
+    try { if (localStorage.getItem(flag)) return; } catch {}
+    migrateOfficeShared(loginInfo.officeCode).then(r => {
+      try { localStorage.setItem(flag, String(Date.now())); } catch {}
+      if (r.copied) notify(`前の所から営業所の共有（仕切り・共有見積など）を ${r.copied} 件写しました`, 'success');
+    }, e => console.warn('[営業所共有の引っ越し]', e));
+  }, [gateOn, cloudSyncEnabled, loginInfo && loginInfo.officeCode]);
   // ネットワーク診断
   const [diagReport, setDiagReport] = useState(null);
   const [diagRunning, setDiagRunning] = useState(false);
@@ -6178,6 +6352,7 @@ function App() {
     }
   }, [pendingExcelProp, currentProposalId]);
 
+  if (gateOn && !gateEnter) return <GoogleGate account={cloudAccount} defaultOffice={portalSessionOfficeShort()} />;
   if (!loginInfo) return <LoginScreen onLogin={handleLogin} />;
 
   return (
