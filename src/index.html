@@ -451,7 +451,13 @@ function useCloudAccount(readyTick) {
         clearTimeout(probeTimer);
         const m = snap.val();
         setAcc(a => ({ ...a, status: m && m.office ? 'member' : 'none', office: (m && m.office) || '', name: (m && m.name) || '', problem: '' }));
-      }, () => { clearTimeout(probeTimer); setAcc(a => ({ ...a, status: 'none', office: '', name: '', problem: '' })); });
+      }, () => {
+        // 自分の承認は読めるルールなので、読むのを断られた＝ルールがまだ公開されていない など。前は「承認されていない」と同じ画面になり、理由が分からなかった
+        // （2026-12-06 ユーザーの報告「一瞬ログイン画面になって、またすぐにこの画面に戻ります」）。REST で1回読み、理由を入口の画面に出す
+        clearTimeout(probeTimer);
+        setAcc(a => ({ ...a, status: 'checking', office: '', name: '', problem: '' }));
+        u.getIdToken().then(token => probeMember(u.email, token)).then(applyProbe, () => applyProbe({ problem: 'network' }));
+      });
       offAdmin = onValue(dbRef(firebaseDB, `admins/${k}`), snap => setAcc(a => ({ ...a, isAdmin: snap.exists() })), () => setAcc(a => ({ ...a, isAdmin: false })));
     });
     return () => { unsub(); stopWatch(); };
