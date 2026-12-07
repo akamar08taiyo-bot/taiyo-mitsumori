@@ -415,6 +415,14 @@ const probeMember = async (email, token) => {
 };
 function useCloudAccount(readyTick) {
   const [acc, setAcc] = useState({ status: 'checking', user: null, office: '', name: '', isAdmin: false });
+  // 受注残・進捗管理で承認済み（Firestore）なら、このアプリの承認（Realtime Database）にまだ写っていなくても中に入れる
+  // （2026-12-07 ユーザーの報告「ログイン画面になる前に、この画面になって開けない。全員分」。写すには管理者の登録が要り、それまで全員が入れなかった）。
+  // 営業所・名前は Firestore の承認から。営業所の共有・クラウドの保存は、写しが済むまでルールで断られる（この端末の中の保存はふつうに使える）
+  useEffect(() => {
+    const on = (e) => { const d = e.detail || {}; if (d.office) setAcc(a => (a.status === 'none' ? { ...a, status: 'member', office: d.office, name: d.name || '', problem: '', viaFirestore: true } : a)); };
+    window.addEventListener('taiyo-approved', on);
+    return () => window.removeEventListener('taiyo-approved', on);
+  }, []);
   useEffect(() => {
     // まだ確かめ中のときだけ、REST の答えを使う（そのあいだにふつうの答えが届いていれば、そちらが正）
     const applyProbe = (res) => setAcc(a => {
@@ -563,8 +571,11 @@ function GoogleGate({ account, defaultOffice }) {
   }, [account.status, email]);
   // 管理者が自分の承認を写す（写せば members が変わり、この画面は自動で中に入る）
   useEffect(() => {
-    if (account.status !== 'none' || !account.isAdmin || !email || !(state && state.approved && state.office)) return;
-    mirrorMemberToRtdb(email, state).catch(() => {});
+    if (account.status !== 'none' || !email || !(state && state.approved && state.office)) return;
+    // 管理者は先に写す（写せば members が変わって入る）。写せない・管理者でない人も、承認済みなのでそのまま中に入れる
+    const enter = () => window.dispatchEvent(new CustomEvent('taiyo-approved', { detail: { office: state.office, name: state.name } }));
+    if (account.isAdmin) mirrorMemberToRtdb(email, state).catch(() => false).then(enter);
+    else enter();
   }, [account.status, account.isAdmin, email, state]);
   const login = async () => {
     setError(''); setBusy(true);

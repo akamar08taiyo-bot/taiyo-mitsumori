@@ -203,10 +203,12 @@ try {
       window.__taiyoTestHooks.mirror = async () => { window.__mirrored = true; };
     });
     await st.page.goto('http://localhost:5198/index.html');
-    await gate(st.page).getByText(/承認されています/).waitFor();
+    // 写せなくても、承認済みなのでそのまま中に入る（2026-12-07 ユーザーの報告「この画面になって開けない。全員分」。前は「承認されています…」の知らせで止まった）
+    await inApp(st.page).waitFor({timeout: 15000});
+    assert.equal(await gate(st.page).count(), 0);
     assert.equal(await st.page.evaluate(() => window.__mirrored ?? null), null);
     await st.ctx.close();
-    log('受注残で承認済み・まだ写っていない：管理者なら自分で写して入る／管理者でない人は知らせのまま OK');
+    log('受注残で承認済み・まだ写っていない：管理者なら自分で写して入る／管理者でない人も承認済みなら入る OK');
   }
   console.log('e2e-login-gate OK');
 } finally {
