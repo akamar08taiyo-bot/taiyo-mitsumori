@@ -1363,7 +1363,7 @@ const XL_PAL_BLUE = {
   titleInk: XL_C.navy, ink: XL_C.ink, ink2: XL_C.ink2, sub: XL_C.sub, sub2: XL_C.sub2, label: XL_C.blue, strong: XL_C.navy, strong2: XL_C.navy2,
   suffix: XL_C.blue3, tax: XL_C.slate, mute: XL_C.mute, upInk: XL_C.gray,
   // 塗り
-  titleFill: undefined, boxFill: XL_C.tint, labelFill: XL_C.tint, headFill: XL_C.head, groupFill: XL_C.tint2, totalFill: XL_C.tint2, sumFill: 'F8FAFC', zebra: XL_C.zebra,
+  titleFill: undefined, boxFill: XL_C.tint, labelFill: XL_C.tint, metaFill: XL_C.tint, headFill: XL_C.head, groupFill: XL_C.tint2, totalFill: XL_C.tint2, sumFill: 'F8FAFC', zebra: XL_C.zebra,
   // 罫線
   titleRule: 'medium:' + XL_C.blue3, underline: 'thin:' + XL_C.blue4, box: 'thin:' + XL_C.line, sep: 'thin:' + XL_C.line3, staffRule: 'dashed:' + XL_C.line,
   stampRule: 'thin:' + XL_C.line3, stampLine: XL_C.blue4, table: 'thin:' + XL_C.line, row: 'thin:' + XL_C.line3, headRule: 'thin:' + XL_C.blue4, groupHeadRule: undefined,
@@ -1372,7 +1372,7 @@ const XL_PAL_BLUE = {
 const XL_PAL_EST = {
   titleInk: '1F3864', ink: '000000', ink2: '000000', sub: '000000', sub2: '000000', label: '000000', strong: '000000', strong2: '000000',
   suffix: '000000', tax: '000000', mute: '000000', upInk: '000000',
-  titleFill: 'DDEEF9', boxFill: undefined, labelFill: 'DDEEF9', headFill: 'DDEEF9', groupFill: 'DDEEF9', totalFill: undefined, sumFill: undefined, zebra: undefined,
+  titleFill: 'DDEEF9', boxFill: undefined, labelFill: 'DDEEF9', metaFill: undefined /* 発行元の箱の見積番号・発行日は白（2026-12-07） */, headFill: 'DDEEF9', groupFill: 'DDEEF9', totalFill: undefined, sumFill: undefined, zebra: undefined,
   titleRule: 'double:1F3864', underline: 'thin:000000', box: 'thin:000000', sep: 'hair:000000', staffRule: 'hair:000000',
   stampRule: 'thin:000000', stampLine: '000000', table: 'medium:000000', row: 'thin:000000', headRule: 'medium:000000', groupHeadRule: 'medium:000000',
   sumBox: 'medium:000000', sumRow: 'thin:000000', totalRule: 'medium:000000',
@@ -1549,7 +1549,7 @@ const xlDocHeader = (book, ws, L, h) => {
     const r = it.r;
     if (it.kind === 'meta') {
       const bot = P.sep;
-      ws.box(r, b0, r, bl, it.lb, { font: F({ sz: 8, b: true, color: P.label }), fill: P.labelFill, border: edge(r, b0, bl, undefined, bot), align: { v: 'center', indent: 1 } });
+      ws.box(r, b0, r, bl, it.lb, { font: F({ sz: 8, b: true, color: P.label }), fill: P.metaFill, border: edge(r, b0, bl, undefined, bot), align: { v: 'center', indent: 1 } });
       ws.box(r, bl + 1, r, b1, it.val, { font: F({ sz: 8.5, b: true, color: P.sub }), fill: P.boxFill, border: edge(r, bl + 1, b1, undefined, bot), align: { h: 'right', v: 'center', indent: 1, shrink: true } });
     } else if (it.kind === 'line') {
       ws.box(r, b0, r, b1, it.t, { font: it.font, fill: P.boxFill, border: edge(r, b0, b1, it.top), align: { v: 'center', wrap: !!it.wrap, shrink: !it.wrap, indent: 1 } });
@@ -5059,7 +5059,7 @@ function App() {
       + '#print-content-holder .issuer{font-size:8.5pt;line-height:1.4;border:1px solid #000;background:#fff;padding:5px 8px;}'
       + '#print-content-holder .issuer .meta-table{width:100%;border-collapse:collapse;margin-bottom:4px;font-size:8.5pt;}'
       + '#print-content-holder .issuer .meta-table td{padding:2px 5px;border-bottom:1px dotted #000;}'
-      + '#print-content-holder .issuer .meta-table td.label{color:#000;background:#DDEEF9;width:22mm;font-size:8pt;font-weight:600;}'
+      + '#print-content-holder .issuer .meta-table td.label{color:#000;width:22mm;font-size:8pt;font-weight:600;}' // 発行日の地は白（ユーザーの指示「発行日の部分は青くする必要はありません」2026-12-07）
       + '#print-content-holder .issuer .meta-table td.value{text-align:right;font-weight:600;color:#000;}'
       + '#print-content-holder .issuer-info{padding:4px 0 0;border-top:1px solid #000;}'
       + '#print-content-holder .issuer-info .company{font-weight:700;font-size:10pt;color:#000;margin-bottom:1px;}'
@@ -5592,7 +5592,7 @@ function App() {
   #print-content-holder .greeting { color: #000; }
   #print-content-holder .issuer { border: 1px solid #000; background: #fff; }
   #print-content-holder .issuer .meta-table td { border-bottom: 1px dotted #000; }
-  #print-content-holder .issuer .meta-table td.label { color: #000; background: #DDEEF9; }
+  #print-content-holder .issuer .meta-table td.label { color: #000; } /* 見積番号・発行日の地は白（「発行日の部分は青くする必要はありません」2026-12-07） */
   #print-content-holder .issuer .meta-table td.value { color: #000; }
   #print-content-holder .issuer-info { border-top: 1px solid #000; }
   #print-content-holder .issuer-info .company, #print-content-holder .issuer-info .office, #print-content-holder .issuer-info .addr, #print-content-holder .issuer-info .addr.invoice-no { color: #000; }
