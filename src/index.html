@@ -643,6 +643,50 @@ function GoogleGate({ account, defaultOffice }) {
     </div>
   );
 }
+// === 担当名の登録（2026-12-08 ユーザーの指示「担当名を先に登録するようにする」→ 選んだ形「本人が最初に登録」） ===
+// 承認の名前が漢字でない人（Google の名前のローマ字のまま承認された人）は、中に入る前にこの画面で漢字のフルネームを入れる。
+// 承認（members）を書けるのは管理者だけ（ルール）なので、名前はこの端末にアカウントごとに残す（STAFF_NAMES_KEY。ほかの端末では1回だけまた聞く）。
+// 管理者が登録したときは、承認の名前（受注残・進捗管理の利用者の一覧・このアプリの承認）も直す（ほかの端末でも、もう聞かない）。
+// 承認の名前があとで漢字に直されたら、そちらを使う（承認が元）
+const STAFF_NAMES_KEY = 'taiyo_staff_names_v1'; // { メールアドレス: 担当名 }
+// 管理者が承認の名前を直す：Firestore（受注残・進捗管理の承認。元）→ Realtime Database（このアプリの承認。写し）の順。
+// 受注残・進捗管理の「利用者の管理」は Firestore からこのアプリへ写し直すので、Firestore を先に直す（逆だと元の名前に戻される）
+const saveMemberName = async (email, office, name) => {
+  if (testHooks()) { if (testHooks().saveName) await testHooks().saveName(email, office, name); return; }
+  const r = await firestoreFetch(`members/${encodeURIComponent(email)}?updateMask.fieldPaths=name&currentDocument.exists=true`, { method: 'PATCH', body: JSON.stringify({ fields: { name: { stringValue: name } } }) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  await mirrorMemberToRtdb(email, { office, name });
+};
+function StaffNameGate({ email, onRegister }) {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const submit = async (e) => {
+    e.preventDefault();
+    const v = name.trim().slice(0, 50);
+    if (!isJapaneseName(v)) { setError('担当名は漢字のフルネームで入れてください（例：見本 太郎）'); return; }
+    setError(''); setBusy(true);
+    try { await onRegister(v); } catch { setError('登録できませんでした。もう一度お試しください。'); setBusy(false); }
+  };
+  return (
+    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 font-sans text-slate-800">
+      <form onSubmit={submit} className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 p-6 sm:p-8 space-y-5" role="main" aria-label="担当名の登録">
+        <div>
+          <div className="text-xs font-bold text-blue-700">太陽シルバーサービス</div>
+          <h1 className="text-2xl font-extrabold text-slate-900">担当名の登録</h1>
+          <p className="mt-2 text-sm text-slate-600">見積書などの「担当」に出る名前です。漢字のフルネームで入れてください。</p>
+        </div>
+        {email && <p className="text-xs text-slate-500 break-all">ログイン中：{email}　<button type="button" className="underline" onClick={() => googleLogout()}>別のアカウントでログインする</button></p>}
+        <label className="block text-xs font-bold text-slate-600">担当名（漢字のフルネーム）
+          <input value={name} onChange={e => { setName(e.target.value); setError(''); }} placeholder="例：見本 太郎" autoFocus lang="ja" className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-base" />
+        </label>
+        <button type="submit" disabled={busy} className="w-full py-3 rounded-lg text-base font-bold disabled:opacity-60 bg-blue-600 hover:bg-blue-700 text-white">登録して始める</button>
+        {error && <p className="text-sm text-rose-700" role="alert">{error}</p>}
+        <a href="https://akamar08taiyo-bot.github.io/taiyo-portal/" className="block text-center text-xs text-slate-500 underline">← 業務アプリポータルへ戻る</a>
+      </form>
+    </div>
+  );
+}
 // 営業所の名前の表記ゆれ（「行橋」「行橋営業所」）は同じ営業所（ルールも両方を通す）
 const sameOffice = (a, b) => String(a || '').replace(/営業所$/, '').trim() === String(b || '').replace(/営業所$/, '').trim() && !!String(a || '').trim();
 
@@ -2301,13 +2345,28 @@ function App() {
   const [gateOn] = useState(loginGateEnabled);
   const gateEmail = cloudAccount.user && cloudAccount.user.email;
   const gateOffice = String(cloudAccount.office || '').replace(/営業所$/, '').trim();
-  const gateName = String(cloudAccount.name || (cloudAccount.user && cloudAccount.user.name) || gateEmail || '').trim();
+  // 担当名：承認の名前が漢字ならそれ。そうでなければ本人がこの端末で登録した名前（なければ「担当名の登録」を先に出す）。
+  // 前は承認の名前がなければ Google の名前・メールアドレスを使っていた（「kubo taiyo」が担当に出た。2026-12-08 ユーザーの報告）
+  const [staffNames, setStaffNames] = useState(() => { const v = loadStorage(STAFF_NAMES_KEY, {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; });
+  const approvedName = String(cloudAccount.name || '').trim();
+  const localStaffName = (email) => String((email && staffNames[email]) || '').trim();
+  const gateName = isJapaneseName(approvedName) ? approvedName : localStaffName(gateEmail);
   useEffect(() => {
-    if (!gateOn || cloudAccount.status !== 'member' || !gateEmail || !gateOffice) return;
+    if (!gateOn || cloudAccount.status !== 'member' || !gateEmail || !gateOffice || !gateName) return;
     if (loginInfo && loginInfo.google && loginInfo.email === gateEmail && loginInfo.officeCode === gateOffice && loginInfo.userName === gateName) return;
     const master = OFFICE_MASTER.find(o => o.name === gateOffice + '営業所');
     handleLogin({ office: master ? master.name : gateOffice + '営業所', officeCode: gateOffice, userName: gateName, masterFound: !!master, loggedInAt: Date.now(), google: true, email: gateEmail });
   }, [gateOn, cloudAccount.status, gateEmail, gateOffice, gateName]);
+  const registerStaffName = async (name) => {
+    const email = gateEmail || (loginInfo && loginInfo.email) || '';
+    // 管理者は承認の名前も直す（できなくても、この端末の担当名は使える）
+    if (cloudAccount.isAdmin && cloudAccount.status === 'member' && email) await saveMemberName(email, cloudAccount.office, name).catch(e => console.warn('担当名を承認に書けませんでした', e));
+    const next = { ...staffNames, [email]: name };
+    saveStorage(STAFF_NAMES_KEY, next);
+    setStaffNames(next);
+    // つながらないときは承認の確かめを待たずに、この端末のログインの名前を直して入る（つながっていれば上の useEffect が直す）
+    if (cloudAccount.status !== 'member' && loginInfo && loginInfo.google && loginInfo.email === email) handleLogin({ ...loginInfo, userName: name });
+  };
   // つながらない（オフライン）ときは、前にこの端末で承認を確かめた人だけ入れる（申請書・見積書作成と同じ）
   const [gateSlow, setGateSlow] = useState(false);
   useEffect(() => { if (cloudAccount.status !== 'checking') { setGateSlow(false); return undefined; } const t = setTimeout(() => setGateSlow(true), 5000); return () => clearTimeout(t); }, [cloudAccount.status]);
@@ -2315,6 +2374,11 @@ function App() {
   const gateEnter = !gateOn
     || (cloudAccount.status === 'member' && gateKnown && loginInfo.email === gateEmail && loginInfo.officeCode === gateOffice)
     || ((cloudAccount.status === 'unavailable' || (cloudAccount.status === 'checking' && gateSlow)) && gateKnown && (!gateEmail || loginInfo.email === gateEmail));
+  // 担当名がまだない（承認の名前が漢字でなく、この端末でも登録していない）→ 中に入る前に「担当名の登録」
+  // つながらないときは、この端末のログインの名前で決める
+  const needStaffName = gateOn && (cloudAccount.status === 'member'
+    ? !!(gateEmail && gateOffice && !gateName)
+    : !!(gateEnter && loginInfo && !isJapaneseName(loginInfo.userName) && !localStaffName(loginInfo.email)));
   // 営業所の共有（仕切り・共有見積など）を、前の Firebase から自動で写す（同じ営業所なら必ず見えるように。ユーザーの指示「共有できる部分につきましては、
   // 継続して同じ営業所であれば仕切りや共有見積もりは確実にみれるようにしてください」2026-12-04）。この端末で営業所ごとに1回。無い分だけ足す（上書きしない）
   useEffect(() => {
@@ -6457,6 +6521,7 @@ function App() {
     mirrorAllMembers().catch(() => {});
   }, [cloudAccount.status, cloudAccount.isAdmin]);
 
+  if (needStaffName) return <StaffNameGate email={gateEmail || (loginInfo && loginInfo.email) || ''} onRegister={registerStaffName} />;
   if (gateOn && !gateEnter) return <GoogleGate account={cloudAccount} defaultOffice={portalSessionOfficeShort()} />;
   if (!loginInfo) return <LoginScreen onLogin={handleLogin} />;
 

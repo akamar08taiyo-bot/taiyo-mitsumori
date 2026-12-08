@@ -229,19 +229,89 @@ try {
     await gate(q).getByRole('button', {name: '利用を申請'}).click();
     await gate(q).getByText(/申請しました（行橋営業所・承認待ち）/).waitFor();
     assert.equal((await q.evaluate(() => window.__requests))[0].name, '見本 太郎');
-    // 前に Google の名前（ローマ字）で承認された人 → 中に入ると担当はローマ字 → 管理者が漢字に直すと、そのまま担当が変わる
+    log('お名前は漢字のフルネーム：ローマ字の Google の名前は入れない・ローマ字では申請できない OK');
+
+    // ---------------- 担当名を先に登録（2026-12-08 ユーザーの指示「担当名を先に登録するようにする」→「本人が最初に登録」）
+    // 承認の名前がローマ字 → 中に入る前に「担当名の登録」。ローマ字では登録できない → 漢字で登録すると入り、担当はその名前
+    const STAFF = (p) => p.getByRole('main', {name: '担当名の登録'});
     await q.evaluate((u) => window.__setAccount({status: 'member', user: u, office: '行橋', name: 'mihon taro'}), ROMA);
+    await STAFF(q).waitFor({timeout: 15000});
+    assert.equal(await inApp(q).count(), 0, '担当名を登録するまで中に入らない');
+    assert.equal(await STAFF(q).getByLabel('担当名（漢字のフルネーム）').inputValue(), '', 'ローマ字の名前は入れておかない');
+    await STAFF(q).getByLabel('担当名（漢字のフルネーム）').fill('mihon taro');
+    await STAFF(q).getByRole('button', {name: '登録して始める'}).click();
+    await STAFF(q).getByText('担当名は漢字のフルネームで入れてください').waitFor();
+    assert.equal(await inApp(q).count(), 0);
+    await q.screenshot({path: join(out, 'gate-7-staff-name.png')});
+    await STAFF(q).getByLabel('担当名（漢字のフルネーム）').fill('見本 太郎');
+    await STAFF(q).getByLabel('担当名（漢字のフルネーム）').press('Enter');
     await inApp(q).waitFor({timeout: 15000});
     await q.keyboard.press('Escape');
     const staff = q.getByText(/担当:/).first();
-    assert.match(await staff.innerText(), /担当:\s*mihon taro/);
-    await q.evaluate((u) => window.__setAccount({status: 'member', user: u, office: '行橋', name: '見本 太郎'}), ROMA);
-    await q.waitForFunction(() => JSON.parse(localStorage.getItem('taiyo_login_v1') || 'null')?.userName === '見本 太郎', null, {timeout: 10000});
-    assert.match(await staff.innerText(), /担当:\s*見本 太郎/, '名前を直すと担当も変わる');
-    assert.equal((await login(q)).officeCode, '行橋', '営業所はそのまま');
-    await q.screenshot({path: join(out, 'gate-7-staff-kanji.png')});
+    assert.match(await staff.innerText(), /担当:\s*見本 太郎/);
+    assert.equal((await login(q)).userName, '見本 太郎');
+    assert.deepEqual(await q.evaluate(() => JSON.parse(localStorage.getItem('taiyo_staff_names_v1'))), {[ROMA.email]: '見本 太郎'}, 'この端末にアカウントごとに残す');
+    assert.equal(await q.evaluate(() => window.__savedName ?? null), null, '管理者でない人は承認を書かない');
+    // 開き直しても、もう聞かない
+    await q.reload();
+    await inApp(q).waitFor({timeout: 30000});
+    assert.equal(await STAFF(q).count(), 0);
+    await q.keyboard.press('Escape');
+    assert.match(await q.getByText(/担当:/).first().innerText(), /担当:\s*見本 太郎/);
+    // 管理者が承認の名前を漢字に直したら、そちら（承認）を使う
+    await q.evaluate((u) => window.__setAccount({status: 'member', user: u, office: '行橋', name: '見本 次郎'}), ROMA);
+    await q.waitForFunction(() => JSON.parse(localStorage.getItem('taiyo_login_v1') || 'null')?.userName === '見本 次郎', null, {timeout: 10000});
+    assert.match(await q.getByText(/担当:/).first().innerText(), /担当:\s*見本 次郎/, '承認の名前が漢字になればそちら');
+    await q.screenshot({path: join(out, 'gate-8-staff-in.png')});
     await c.ctx.close();
-    log('お名前は漢字のフルネーム：ローマ字の Google の名前は入れない・直すと担当もすぐ変わる OK');
+    log('担当名の登録：ローマ字の承認 → 先に登録（ローマ字は不可）→ 担当はその名前・開き直しても聞かない・承認が漢字ならそちら OK');
+  }
+  // ---------------- 前からローマ字の担当で使っていた管理者（スマホ）：次に開くと「担当名の登録」→ 承認の名前も直す
+  {
+    const ADMIN = {email: 'kanri@example.com', name: 'mihon kanri'};
+    const c = await context({...devices['iPhone 13']}, {status: 'member', user: ADMIN, office: '行橋', name: 'mihon kanri', isAdmin: true});
+    const q = c.page;
+    await q.addInitScript((u) => {
+      if (!sessionStorage.getItem('__seededLogin')) {
+        sessionStorage.setItem('__seededLogin', '1');
+        localStorage.setItem('taiyo_login_v1', JSON.stringify({office: '行橋営業所', officeCode: '行橋', userName: u.name, masterFound: true, loggedInAt: 1, google: true, email: u.email}));
+      }
+      window.__taiyoTestHooks.saveName = async (email, office, name) => { window.__savedName = {email, office, name}; };
+    }, ADMIN);
+    await q.goto('http://localhost:5198/');
+    const STAFF = q.getByRole('main', {name: '担当名の登録'});
+    await STAFF.waitFor({timeout: 30000});
+    assert.equal(await inApp(q).count(), 0, '前に入っていても、担当名を登録するまで中に入らない');
+    const w = await q.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert.ok(w <= 0, `スマホで横にはみ出さない ${w}`);
+    await q.screenshot({path: join(out, 'gate-9-staff-phone.png')});
+    await STAFF.getByLabel('担当名（漢字のフルネーム）').fill('見本 管理');
+    await STAFF.getByRole('button', {name: '登録して始める'}).tap();
+    await inApp(q).waitFor({timeout: 15000});
+    assert.deepEqual(await q.evaluate(() => window.__savedName), {email: ADMIN.email, office: '行橋', name: '見本 管理'}, '管理者は承認の名前も直す');
+    assert.equal((await login(q)).userName, '見本 管理');
+    await c.ctx.close();
+    log('前からローマ字の管理者：次に開くと担当名の登録 → 承認の名前も直す（スマホ）OK');
+  }
+  // ---------------- つながらないとき：この端末のログインの名前がローマ字なら、先に登録してから入る
+  {
+    const OFF = {email: 'off@example.com', name: 'mihon off'};
+    const c = await context({viewport: {width: 1280, height: 860}}, {status: 'unavailable', user: null});
+    const q = c.page;
+    await q.addInitScript((u) => {
+      if (sessionStorage.getItem('__seededLogin')) return;
+      sessionStorage.setItem('__seededLogin', '1');
+      localStorage.setItem('taiyo_login_v1', JSON.stringify({office: '行橋営業所', officeCode: '行橋', userName: u.name, masterFound: true, loggedInAt: 1, google: true, email: u.email}));
+    }, OFF);
+    await q.goto('http://localhost:5198/');
+    const STAFF = q.getByRole('main', {name: '担当名の登録'});
+    await STAFF.waitFor({timeout: 30000});
+    await STAFF.getByLabel('担当名（漢字のフルネーム）').fill('見本 外出');
+    await STAFF.getByRole('button', {name: '登録して始める'}).click();
+    await inApp(q).waitFor({timeout: 15000});
+    assert.equal((await login(q)).userName, '見本 外出');
+    await c.ctx.close();
+    log('つながらないとき：ローマ字の担当なら先に登録してから入る OK');
   }
   assert.deepEqual(errors, []);
   console.log('e2e-login-gate OK');
