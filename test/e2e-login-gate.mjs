@@ -210,6 +210,40 @@ try {
     await st.ctx.close();
     log('受注残で承認済み・まだ写っていない：管理者なら自分で写して入る／管理者でない人も承認済みなら入る OK');
   }
+  // ---------------- お名前は漢字のフルネーム（2026-12-08 ユーザーの報告「担当名がGoogleの名前になっている。漢字でフルネームにする」）
+  //   Google の名前がローマ字なら申請の欄に入れない・ローマ字では申請できない
+  //   管理者が受注残の「利用者の管理」で名前を漢字に直す（members の name が変わる）→ 開いたままの画面の「担当」もすぐ変わる
+  {
+    const ROMA = {email: 'rei@example.com', name: 'mihon taro'};
+    const c = await context({viewport: {width: 1366, height: 860}}, {status: 'none', user: ROMA});
+    const q = c.page;
+    await q.goto('http://localhost:5198/');
+    await gate(q).getByText('このアカウントはまだ承認されていません').waitFor({timeout: 30000});
+    assert.equal(await gate(q).getByLabel('お名前（漢字のフルネーム）').inputValue(), '', 'ローマ字の Google の名前は入れない');
+    await gate(q).getByLabel('お名前（漢字のフルネーム）').fill('mihon taro');
+    await gate(q).getByRole('button', {name: '利用を申請'}).click();
+    await gate(q).getByText('お名前は漢字のフルネームで入れてください').waitFor();
+    assert.deepEqual(await q.evaluate(() => window.__requests), [], 'ローマ字では申請しない');
+    await q.screenshot({path: join(out, 'gate-6-kanji-name.png')});
+    await gate(q).getByLabel('お名前（漢字のフルネーム）').fill('見本 太郎');
+    await gate(q).getByRole('button', {name: '利用を申請'}).click();
+    await gate(q).getByText(/申請しました（行橋営業所・承認待ち）/).waitFor();
+    assert.equal((await q.evaluate(() => window.__requests))[0].name, '見本 太郎');
+    // 前に Google の名前（ローマ字）で承認された人 → 中に入ると担当はローマ字 → 管理者が漢字に直すと、そのまま担当が変わる
+    await q.evaluate((u) => window.__setAccount({status: 'member', user: u, office: '行橋', name: 'mihon taro'}), ROMA);
+    await inApp(q).waitFor({timeout: 15000});
+    await q.keyboard.press('Escape');
+    const staff = q.getByText(/担当:/).first();
+    assert.match(await staff.innerText(), /担当:\s*mihon taro/);
+    await q.evaluate((u) => window.__setAccount({status: 'member', user: u, office: '行橋', name: '見本 太郎'}), ROMA);
+    await q.waitForFunction(() => JSON.parse(localStorage.getItem('taiyo_login_v1') || 'null')?.userName === '見本 太郎', null, {timeout: 10000});
+    assert.match(await staff.innerText(), /担当:\s*見本 太郎/, '名前を直すと担当も変わる');
+    assert.equal((await login(q)).officeCode, '行橋', '営業所はそのまま');
+    await q.screenshot({path: join(out, 'gate-7-staff-kanji.png')});
+    await c.ctx.close();
+    log('お名前は漢字のフルネーム：ローマ字の Google の名前は入れない・直すと担当もすぐ変わる OK');
+  }
+  assert.deepEqual(errors, []);
   console.log('e2e-login-gate OK');
 } finally {
   await browser.close();

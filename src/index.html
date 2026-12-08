@@ -555,6 +555,9 @@ const GATE_PROBLEM_TEXT = {
   region: 'Firebase の Realtime Database の場所がシンガポール（asia-southeast1）ではないため、つながりません。管理者に連絡してください。',
   rules: 'Firebase の Realtime Database のルールがまだ公開されていません。管理者が Firebase の管理画面でルールを貼って「公開」を押してください。',
 };
+// お名前は漢字のフルネーム（承認の name がそのまま「担当」になる）。Google の名前（「kubo taiyo」のようなローマ字）は最初から入れない・申請もできない
+// （2026-12-08 ユーザーの報告「担当名がGoogleの名前になっている。漢字でフルネームにする」。受注残・進捗管理の申請・利用者の管理と同じ決まり）
+const isJapaneseName = (v) => /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]/.test(String(v || ''));
 function GoogleGate({ account, defaultOffice }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -562,7 +565,7 @@ function GoogleGate({ account, defaultOffice }) {
   const [office, setOffice] = useState(defaultOffice ? defaultOffice + '営業所' : '');
   const [name, setName] = useState('');
   const email = account.user && account.user.email;
-  useEffect(() => { setName((account.user && account.user.name) || ''); }, [email]);
+  useEffect(() => { const g = (account.user && account.user.name) || ''; setName(isJapaneseName(g) ? g : ''); }, [email]);
   useEffect(() => {
     if (account.status !== 'none' || !email) { setState(null); return undefined; }
     let alive = true;
@@ -583,6 +586,7 @@ function GoogleGate({ account, defaultOffice }) {
   };
   const request = async () => {
     if (!office || !name.trim()) { setError('営業所とお名前を入れてください'); return; }
+    if (!isJapaneseName(name)) { setError('お名前は漢字のフルネームで入れてください（例：見本 太郎）'); return; }
     setError(''); setBusy(true);
     try { await sendAccessRequest(email, name, office); setState({ requested: true, branchName: office }); }
     catch { setError('申請できませんでした。もう一度お試しください。'); }
@@ -627,7 +631,7 @@ function GoogleGate({ account, defaultOffice }) {
                 {OFFICE_MASTER.map(o => <option key={o.name} value={o.name}>{o.name}</option>)}
               </select>
             </label>
-            <label className="block text-xs font-bold text-slate-600">お名前
+            <label className="block text-xs font-bold text-slate-600">お名前（漢字のフルネーム）
               <input value={name} onChange={e => setName(e.target.value)} placeholder="例：見本 太郎" className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 text-base" />
             </label>
             <button type="button" disabled={busy} onClick={request} className={`${btn} bg-blue-600 hover:bg-blue-700 text-white`}>利用を申請</button>
