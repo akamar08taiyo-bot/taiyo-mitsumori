@@ -17,7 +17,7 @@ description: 太陽シルバーサービスの業務アプリ「見積・提案�
 | ソース | `akamar08taiyo-bot/taiyo-mitsumori` の `src/index.html`（約8,160行の1ファイル。React は `<script type="text/babel">` の中）。**直すのはここ** |
 | ビルドしたもの | ルートの `index.html`（約1.8MB）。これもコミットする（GitHub Pages が main のルートを配信。`.nojekyll` あり） |
 | ビルド | `build.js`（esbuild で JSX と依存を1ファイルに、Tailwind を静的な CSS に、CDN のタグを外す）。`package.json` の scripts は `build` だけ |
-| 御見積書の部品 | ルートの `taiyo-estimate.js`（`window.TaiyoEstimate`。特定福祉用具の販売見積書と同じ形の印刷・PDF・Excel。ソースは akamar08taiyo-bot/- のブランチ claude/care-insurance-auto-transfer-3z0c9n の `src/kit/estimate.tsx`・`src/tokutei/estimateDoc.ts`、`npm run build:kit` → `dist-kit/taiyo-estimate.js`）。**中は直さない**。入れ替えたら頭の注釈の版と `src/index.html` の `?v=` も変える。build.js は消さない（CDN のタグだけ外す） |
+| 御見積書の部品 | ルートの `taiyo-estimate.js`（`window.TaiyoEstimate`。特定福祉用具の販売見積書と同じ形の印刷・PDF・Excel。ソースは akamar08taiyo-bot/- の `src/kit/estimate.tsx`（2026-12-08 の版はブランチ claude/new-session-3xmxra。本番は claude/care-insurance-auto-transfer-3z0c9n）の `src/kit/estimate.tsx`・`src/tokutei/estimateDoc.ts`、`npm run build:kit` → `dist-kit/taiyo-estimate.js`）。**中は直さない**。入れ替えたら頭の注釈の版と `src/index.html` の `?v=` も変える。build.js は消さない（CDN のタグだけ外す） |
 | デザインの決まり | `DESIGN.md`（「画面は機能ごとの色、紙は明朝とネイビー、数字は右揃え」。Excel 出力の節とチェックリストもある）。画面・帳票を変える前に読む |
 | データ | localStorage（`taiyo_proposals_v1`・`taiyo_draft_v1`・`taiyo_login_v1`・`taiyo_office_info_v1`・`taiyo_users_v1` など）と Firebase RTDB（`database.rules.json`・`firebase.json`）。**テストで本番の Firebase につながない** |
 | 公開 | main に push → 「pages build and deployment」。ポータルのタイル `name:'見積・提案書作成'` はこの URL を開くだけ（ポータルの `jutaku-mitsumori/` は住宅改修の別のアプリ） |
@@ -89,3 +89,14 @@ description: 太陽シルバーサービスの業務アプリ「見積・提案�
 5. （2026-12-02）ユーザーの「提案書・価格改定は色合いを変えてください。」で、提案書・価格改定のご案内の色合いを御見積書と同じにした（形・中身はそのまま。同じブランチ）。
    印刷は提案書が `handlePrint` の `estCss`（部品なしの御見積書も同じ HTML を通るので提案書のときだけ足す）、価格改定は `buildKaiteiPrintHtml` の CSS、Excel は `XL_PAL_EST`。
    罫線を黒にしたら html2canvas の字のずれ（上の落とし穴）が目立ったので、提案書・価格改定の PDF も `html2canvasBaseline` で同じ直しを入れた。
+6. （2026-12-08）御見積書の写真（2枚になった見積）を見てのユーザーの指示。ブランチ `claude/new-session-3xmxra`（`claude/estimate-page2` の続き。main には入れていない＝「公開して」待ち）。
+   部品を 2026-12-08 14:10 版に入れ替えた（`?v=20261208-1410`。`login-test.html` の `?v=` も同じに。login-test.html は別のセッションのビルドなので、その1行だけ）。
+   - 2枚目：題は1枚目と同じ大きさ・宛名は1枚目だけ・空の行は書いた行の下に3行だけ（行の高さ・列の幅は1枚目と同じ）・つづきの表の上の線。どれも部品の側（taiyo-tokutei-app スキルの「2026-12-08 の直し」）。
+   - 見出し（品名・数量…）の字を上下のまん中に（部品の側。印刷・PDF 保存・Excel の3つを画像で確かめた）。
+   - 長い宛名：`buildQuoteKitDoc` は宛先の1段目・2段目を**改行**でつないで渡す（前は全角の空白）。部品は、1行に入れば1行、入らなければその改行（なければ法人名のあとなど自然な区切り）で2行。
+   - 提案書・部品なしの御見積書の宛名（印刷 `handlePrint` の `pClientFit`・Excel `buildQuoteXlsx` の `xClientFit`）も、価格改定と同じ `kaiteiClientFit` を通す（`proposalClientFit`・`PROPOSAL_LEFT_MM`）。
+     前は 15pt のまま折り返していて、Excel が「社会福祉法人見本福祉会特別養護／老人ホーム見本園」と語の途中で分けた。
+     `kaiteiClientFit` は、空白のない長い名前を `window.TaiyoEstimate.nameSplit`（自然な区切り）で2段に分け、min（10pt）でも入らない行は折り返さずに `CLIENT_FLOOR_PT`（7pt）まで小さくする。
+   - 確かめ：`scripts/quote-kit.js`（`TESTDATA` に長い宛名＋24商品の見本。2枚・印刷の PDF・PDF 保存・Excel・スマホの幅）、`scripts/harness.js`（提案書・価格改定の Excel と印刷を、長い宛名4通りで）、
+     `run-all.sh`（全部の帳票の Excel の XSD の検査）。見本のデータはリポジトリに入れていない（作り方：`testdata.js` を require して `clientName`・`clientName2`・`quoteGroups` を差しかえる）。
+   - `npm run build` は、ソースを変えなくても `index.html` が177行変わった（依存の版。上の「直すときの流れ」3）。
