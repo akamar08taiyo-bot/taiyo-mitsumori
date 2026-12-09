@@ -1462,14 +1462,28 @@ const kaiteiClientFit = (names, suffix, colMm, opt = {}) => {
       const i = cand.reduce((b, x) => (Math.abs(x - mid) < Math.abs(b - mid) ? x : b), cand[0]);
       const cs = [...t];
       lines = [cs.slice(0, i).join('').trim(), cs.slice(i + 1).join('').trim()];
+    } else if (!fitsLines(lines, Math.max(min, base * 0.8))) {
+      // 空白のない長い名前（「社会福祉法人○○会特別養護老人ホーム○○園」）：少し小さくしても1段に入らないときは、自然な区切り
+      // （法人名のあと・施設の種類の語の前。御見積書の部品 taiyo-estimate.js と同じ決まり）で2段に分ける。語の途中では分けない（区切りがなければ1段のまま小さくする）
+      const cut = (typeof window !== 'undefined' && window.TaiyoEstimate && window.TaiyoEstimate.nameSplit) ? window.TaiyoEstimate.nameSplit(t) : null;
+      if (cut) lines = cut;
     }
   }
   const fits = (pt) => fitsLines(lines, pt);
   for (let pt = base; pt >= min; pt -= 0.5) {
     if (fits(pt)) return { pt, suffixPt: sfx(pt), lines, wrap: false };
   }
-  return { pt: min, suffixPt: sfx(min), lines, wrap: true };
+  // min でも入らないとても長い行：折り返すと Excel や印刷が語の途中（「特別養護／老人ホーム」）で行を分けてしまうので、
+  // 折り返さずにさらに小さくする（CLIENT_FLOOR_PT まで）。それでも入らないときだけ折り返す
+  for (let pt = min - 0.5; pt >= CLIENT_FLOOR_PT; pt -= 0.5) {
+    if (fits(pt)) return { pt, suffixPt: Math.min(sfx(pt), pt), lines, wrap: false };
+  }
+  return { pt: CLIENT_FLOOR_PT, suffixPt: CLIENT_FLOOR_PT, lines, wrap: true };
 };
+const CLIENT_FLOOR_PT = 7;
+// 提案書（と、部品なしで出す御見積書）の宛名：左の欄の幅（印刷は 本文 166mm − 発行元 70mm − すき間 10mm）と、字の大きさ・行の分け方（価格改定と同じ決まり）
+const PROPOSAL_LEFT_MM = 86;
+const proposalClientFit = (names, suffix, colMm) => kaiteiClientFit(names, suffix, colMm, { base: 15, min: 10 });
 // 価格改定の帳票（印刷・PDF・Excel）の字の大きさの倍率と、左の欄（題名・宛名）の幅。
 // 「全体的に文字が小さすぎて下が空いてしまう」と言われて 1.25 倍にしたあと、「もう少しだけ小さく」で 1.15 倍にした（本文 8〜10pt が元）。
 // 左右の余白を 22mm → 19mm（本文の幅 166mm → 172mm）、左の欄と発行元のすき間を 10mm → 8mm にして字の入る幅を広げた。
@@ -5380,7 +5394,8 @@ function App() {
     const title = String(proposalTitle || '').trim();
     const oi = officeInfo || {};
     return {
-      name: [clientName, clientName2].map(s => String(s || '').trim()).filter(Boolean).join('　'),
+      // 宛先の1段目・2段目は改行でつなぐ。部品の決まり：1行に入れば1行（間は全角のすき間）、入らない長い名前はこの改行の所で2行（語の途中では分けない）
+      name: [clientName, clientName2].map(s => String(s || '').trim()).filter(Boolean).join('\n'),
       honorific: clientHonorific || '御中',
       quoteNo: String(proposalNumber || '').trim(),
       date: proposalDate || '',
@@ -5652,6 +5667,8 @@ function App() {
     // ほかの字と罫線は黒（表の外枠・見出しの下・合計の枠は 2px＝Excel の medium、行の間は 1px、条件・発行元の中の軽い区切りは点線）、しま模様なし、地は白。
     // 赤字の行（!important）とマーカー（黄色）の行は上の書式のまま残る。Excel（XL_PAL_EST）と価格改定（buildKaiteiPrintHtml）も同じ色。
     // 見積作成モードの御見積書を部品（taiyo-estimate.js）なしで出すときもこの HTML を通るので、そのときはこれまでの青のまま（estCss を足さない）
+    // 宛名：1段目・2段目はそのまま2行。長い行は折り返さずに字を小さくする（Excel と同じ結果。語の途中で行を分けない）
+    const pClientFit = proposalClientFit([clientName, clientName2], clientHonorific || '御中', PROPOSAL_LEFT_MM);
     const estCss = appMode !== 'proposal' ? '' : `
   #print-content-holder { color: #000; }
   #print-content-holder .title { color: #1F3864; background: #DDEEF9; border-bottom: 3px double #1F3864; }
@@ -5794,7 +5811,7 @@ function App() {
   <div class="doc-header">
     <div class="left">
       <div class="title">${escapeHTML(proposalTitle||'御見積書')}</div>
-      <div class="client">${escapeHTML(clientName||'　')}${clientName2 ? `<br/>${escapeHTML(clientName2)}` : ''}<span class="suffix">${escapeHTML(clientHonorific||'御中')}</span></div>
+      <div class="client" style="font-size:${pClientFit.pt}pt;white-space:${pClientFit.wrap ? 'normal' : 'nowrap'};">${pClientFit.lines.map(escapeHTML).join('<br/>')}<span class="suffix" style="font-size:${pClientFit.suffixPt}pt;">${escapeHTML(clientHonorific||'御中')}</span></div>
       <div class="greeting">下記の通り、お見積り申し上げます。<br>ご検討のほど、よろしくお願い申し上げます。</div>
       <div class="terms-small"><table class="terms-table-sm">
         <tr><td class="label">見積有効期限</td><td class="value">${escapeHTML(validityPeriod||'—')}</td></tr>
@@ -6002,11 +6019,13 @@ function App() {
     // --- 頭（題名・宛名・挨拶・条件／発行元・印影欄） ---
     const leftW = spanMm(0, L.leftEnd);
     const suffix = clientHonorific || '御中';
+    // 宛名：1段目・2段目はそのまま2行。長い行は折り返さずに字を小さくする（印刷と同じ結果。語の途中で行を分けない）
+    const xClientFit = proposalClientFit([clientName, clientName2], suffix, Math.min(PROPOSAL_LEFT_MM, leftW));
     let r = xlDocHeader(book, ws, L, {
       pal: P,
       title: proposalTitle || '御見積書',
-      client: [{ t: (clientName || '　') + (clientName2 ? '\n' + clientName2 : '') + ' ', font: F({ sz: 15, color: P.ink2 }) }, { t: suffix, font: F({ sz: 10.5, color: P.suffix }) }],
-      clientLines: xlLineCount(clientName || '　', leftW, 15) + (clientName2 ? xlLineCount(clientName2 + ' ' + suffix, leftW, 15) : 0),
+      client: [{ t: xClientFit.lines.join('\n') + ' ', font: F({ sz: xClientFit.pt, color: P.ink2 }) }, { t: suffix, font: F({ sz: xClientFit.suffixPt, color: P.suffix }) }],
+      clientLines: xClientFit.wrap ? xlLineCount(xClientFit.lines.join('\n') + ' ' + suffix, leftW, xClientFit.pt) : xClientFit.lines.length,
       greeting: '下記の通り、お見積り申し上げます。\nご検討のほど、よろしくお願い申し上げます。',
       meta: [['見積番号', proposalNumber || '—'], ['発行日', displayDate || '—']],
       terms: [['見積有効期限', validityPeriod || '—'], ['お支払条件', paymentTerms || '—'], ['納期', deliveryInfo || '—'], ...(remarks ? [['備考', remarks]] : [])],
