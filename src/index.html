@@ -313,6 +313,9 @@ const getEmptyItem = () => ({
   isHighlighted: false, isHiddenFromPrint: false, memoOpen: false, taxMode: 'exclusive'
 });
 
+// 今日の日付（YYYY-MM-DD）。この端末の時刻で出す（toISOString は UTC なので、日本では朝9時までは前の日になる）
+const todayYmd = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
 const genId = (prefix = 'id') =>
   `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
 
@@ -1825,7 +1828,7 @@ function App() {
         } else {
           if (!saveName.trim() && (clientName || clientName2)) {
             const parts = [clientName, clientName2].filter(s => s && s.trim()).join(' ');
-            setSaveName(`${parts}_${proposalDate || new Date().toISOString().slice(0,10)}`);
+            setSaveName(`${parts}_${proposalDate || todayYmd()}`);
           }
           // 保存先を明示的に選ばない限りローカル保存にする。
           // 初回ガイドの「このまま保存＝フォルダなし」と実際の選択状態を一致させる。
@@ -1925,9 +1928,13 @@ function App() {
   }, [taxMode]);
 
   // モード切替時のデフォルト合計表示: 見積=ON, 提案書=OFF
+  // ただし、保存した見積・下書きを開いたためにモードが変わったときは、保存してあった「合計表示」を使う
+  // （以前は、合計表示 ON で保存した提案書を見積作成モードから開く／提案書モードのまま開き直す・再読込すると、ここで OFF に戻っていた）
+  const restoredGrandTotalRef = useRef(null);
   useEffect(() => {
     setShowCaseMode(appMode === 'proposal');
-    setShowGrandTotal(appMode === 'quote');
+    const restored = restoredGrandTotalRef.current; restoredGrandTotalRef.current = null;
+    setShowGrandTotal(restored && restored.mode === appMode ? restored.value : appMode === 'quote');
     // 価格改定モードのデフォルト題名。ユーザーが既に何か入力済みなら上書きしない。
     setProposalTitle(prev => {
       if (appMode === 'kaitei' && (prev === '' || prev === '御見積書')) return '価格改定のご案内';
@@ -2216,7 +2223,7 @@ function App() {
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = `共有見積_${loginInfo?.officeCode||''}_${loginInfo?.userName||''}_${new Date().toISOString().slice(0,10)}.json`;
+    a.href = url; a.download = `共有見積_${loginInfo?.officeCode||''}_${loginInfo?.userName||''}_${todayYmd()}.json`;
     a.click(); URL.revokeObjectURL(url);
     notify(`共有用ファイルを保存しました（${savedProposals.length}件）`);
   };
@@ -2721,7 +2728,7 @@ function App() {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
     if (!makerName?.trim()) { notify('メーカー名を入力してください', 'error'); return; }
-    const effDate = effectiveDate || new Date().toISOString().slice(0,10); // 未指定なら本日
+    const effDate = effectiveDate || todayYmd(); // 未指定なら本日
     const MAX_SIZE = 10 * 1024 * 1024;
     for (const f of files) {
       if (f.size > MAX_SIZE) { notify(`「${f.name}」は10MB超のため登録できません`, 'error'); continue; }
@@ -2986,7 +2993,7 @@ function App() {
       try {
         const data = await fileToBase64(f);
         const id = genId('mk');
-        const rec = { id, makerName: makerName.trim(), fileName: f.name, fileType: f.type, fileSize: f.size, data, effectiveDate: new Date().toISOString().slice(0,10), uploadedAt: Date.now(), uploadedBy: loginInfo?.userName||'' };
+        const rec = { id, makerName: makerName.trim(), fileName: f.name, fileType: f.type, fileSize: f.size, data, effectiveDate: todayYmd(), uploadedAt: Date.now(), uploadedBy: loginInfo?.userName||'' };
         // 自分の手元にも保存
         setMakerDataList(prev => [rec, ...prev]);
         // 営業所共有へ書込（個別の子ノードに小さく安全に書込）
@@ -3148,7 +3155,7 @@ function App() {
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = `taiyo_全データバックアップ_${new Date().toISOString().slice(0,10)}.json`;
+    a.href = url; a.download = `taiyo_全データバックアップ_${todayYmd()}.json`;
     document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1000);
     notify(`バックアップ保存: フォルダ${folders.length}/見積${savedProposals.length}/メーカー${makerDataList.length}/添付${folderAttachments.length}件`);
@@ -3565,16 +3572,26 @@ function App() {
       // 復元した行の税区分を、全体の税区分の変更とみなして上書きしないように先に合わせる
       if (draft.taxMode !== undefined) { prevTaxModeRef.current = draft.taxMode; setTaxMode(draft.taxMode); }
       if (draft.appMode !== undefined) setAppMode(draft.appMode);
-      if (draft.showGrandTotal !== undefined) setShowGrandTotal(draft.showGrandTotal);
+      if (draft.showGrandTotal !== undefined) {
+        setShowGrandTotal(draft.showGrandTotal);
+        // モードが変わる復元では、このあとモード切替の初期値で上書きされないように渡しておく
+        if (draft.appMode !== undefined && draft.appMode !== appMode) restoredGrandTotalRef.current = { mode: draft.appMode, value: !!draft.showGrandTotal };
+      }
       // 他モード分のgroups/newItemsもrefに復元（モード切替時の消失を防止）
       if (Array.isArray(draft.quoteGroups)) quoteGroupsRef.current = draft.quoteGroups;
       if (Array.isArray(draft.proposalGroups)) proposalGroupsRef.current = draft.proposalGroups;
       if (draft.quoteNewItems && typeof draft.quoteNewItems === 'object') quoteNewItemsRef.current = draft.quoteNewItems;
       if (draft.proposalNewItems && typeof draft.proposalNewItems === 'object') proposalNewItemsRef.current = draft.proposalNewItems;
+      // 価格改定モードの分も同じく戻す（無かったので、価格改定モードで開き直すと提案書の中身が出て、価格改定の中身が消えていた）
+      if (Array.isArray(draft.kaiteiGroups)) kaiteiGroupsRef.current = draft.kaiteiGroups;
+      if (draft.kaiteiNewItems && typeof draft.kaiteiNewItems === 'object') kaiteiNewItemsRef.current = draft.kaiteiNewItems;
       // 現在モードのgroupsを優先（後方互換：旧draft.groupsもfallback）
       const activeMode = draft.appMode || 'quote';
+      // 価格改定モードは kaiteiGroups（無い古い下書きは draft.groups＝そのとき開いていたモードの中身）
       const activeGroups = activeMode === 'quote'
         ? (Array.isArray(draft.quoteGroups) ? draft.quoteGroups : draft.groups)
+        : activeMode === 'kaitei'
+        ? (Array.isArray(draft.kaiteiGroups) ? draft.kaiteiGroups : draft.groups)
         : (Array.isArray(draft.proposalGroups) ? draft.proposalGroups : draft.groups);
       if (Array.isArray(activeGroups)) setGroups(activeGroups);
       // ローカル保存済みの見積だけ編集対象IDを復元する。
@@ -3604,7 +3621,9 @@ function App() {
       const _proposalGroups = appMode === 'proposal' ? groups : (proposalGroupsRef.current || null);
       const _quoteNewItems = appMode === 'quote' ? newItems : (quoteNewItemsRef.current || null);
       const _proposalNewItems = appMode === 'proposal' ? newItems : (proposalNewItemsRef.current || null);
-      const d = { clientName, clientName2, clientHonorific, proposalTitle, proposalDate, proposalDateText, proposalNumber, validityPeriod, paymentTerms, deliveryInfo, remarks, bottomRemarks, taxMode, showGrandTotal, appMode, groups, quoteGroups: _quoteGroups, proposalGroups: _proposalGroups, quoteNewItems: _quoteNewItems, proposalNewItems: _proposalNewItems, currentProposalId: editingSharedQuote ? null : currentProposalId };
+      const _kaiteiGroups = appMode === 'kaitei' ? groups : (kaiteiGroupsRef.current || null);
+      const _kaiteiNewItems = appMode === 'kaitei' ? newItems : (kaiteiNewItemsRef.current || null);
+      const d = { clientName, clientName2, clientHonorific, proposalTitle, proposalDate, proposalDateText, proposalNumber, validityPeriod, paymentTerms, deliveryInfo, remarks, bottomRemarks, taxMode, showGrandTotal, appMode, groups, quoteGroups: _quoteGroups, proposalGroups: _proposalGroups, quoteNewItems: _quoteNewItems, proposalNewItems: _proposalNewItems, kaiteiGroups: _kaiteiGroups, kaiteiNewItems: _kaiteiNewItems, currentProposalId: editingSharedQuote ? null : currentProposalId };
       try {
         const s = JSON.stringify(d);
         if (s === lastDraftStringRef.current) return;
@@ -3835,7 +3854,9 @@ function App() {
     setGroups(prev => prev.map(g => {
       if (g.id !== gid) return g;
       const items = [...g.items];
-      const blank = { id: genId('i'), name: '', memo: '', volume: '', packSize: '', price: '', priceOld: '', priceNew: '', caseOld: '', caseNew: '', casePrice: '', cost: '', caseCost: '', targetMargin: '', isHighlighted: false, isHiddenFromPrint: false };
+      const blank = { id: genId('i'), name: '', memo: '', volume: '', packSize: '', price: '', priceOld: '', priceNew: '', caseOld: '', caseNew: '', casePrice: '', cost: '', caseCost: '', targetMargin: '', isHighlighted: false, isHiddenFromPrint: false,
+        // 税区分は全体の設定に合わせる（無いと、合計・印刷は全体の設定＝税込で計算するのに、画面の行は「税抜」と出ていた）
+        taxMode };
       items.splice(Math.max(0, Math.min(atIndex, items.length)), 0, blank);
       return { ...g, items };
     }));
@@ -4097,7 +4118,7 @@ function App() {
       folders, savedProposals,
     };
     const json = JSON.stringify(payload, null, 2);
-    const date = new Date().toISOString().slice(0,10);
+    const date = todayYmd();
     const filename = `見積データ_${loginInfo?.officeCode||''}_${loginInfo?.userName||''}_${date}.json`;
     // ファイルをダウンロード
     try {
@@ -4143,7 +4164,7 @@ function App() {
       folders, savedProposals,
     };
     const json = JSON.stringify(payload, null, 2);
-    const date = new Date().toISOString().slice(0,10);
+    const date = todayYmd();
     const filename = `見積データ_${loginInfo?.officeCode||''}_${loginInfo?.userName||''}_${date}.json`;
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -4175,6 +4196,8 @@ function App() {
       // 読み込んだ行の税区分を、全体の税区分の変更とみなして上書きしないように先に合わせる
       prevTaxModeRef.current = p.taxMode||'exclusive'; setTaxMode(p.taxMode||'exclusive');
       setAppMode(p.appMode||'quote'); setShowGrandTotal(p.showGrandTotal !== undefined ? p.showGrandTotal : true);
+      // モードが変わる読み込みでは、このあとモード切替の初期値で上書きされないように渡しておく
+      if (p.showGrandTotal !== undefined && (p.appMode||'quote') !== appMode) restoredGrandTotalRef.current = { mode: p.appMode||'quote', value: !!p.showGrandTotal };
       // === 旧データ互換：groups と items の必須フィールドを補完 ===
       const safeGroups = (Array.isArray(p.groups) ? p.groups : []).map(g => {
         if (!g || typeof g !== 'object') return null;
@@ -5252,9 +5275,14 @@ function App() {
         unitPriceRaw: unitPrice,
         profit: 0, margin: 0, monthlyCost: 0, yearlyCost: 0,
         isHighlighted: !!inp.isHighlighted,
+        // 入力途中の行で選んだ税区分・赤字もそのまま出す（落とすと、画面で「税込」にした行が帳票では税抜で計算されていた）
+        isRedText: !!inp.isRedText,
+        taxMode: inp.taxMode || taxMode,
         unitOverride: inp.unitOverride,
       };
-      return { ...g, items: [...g.items, tempItem] };
+      // 小計にも入力途中の行を入れる（明細には出るのに、提案書の小計・御見積金額に入っていなかった）
+      const pendingAmt = (appMode === 'proposal' ? (Number(tempItem.packSize) || 0) : vol) * pri;
+      return { ...g, items: [...g.items, tempItem], subtotal: (Number(g.subtotal) || 0) + pendingAmt, _pendingAmt: pendingAmt };
     });
     // 「印刷で隠す」指定の行は客先印刷に出さない（小計・合計・消費税からも除外して整合）
     const groupsForPrintVisible = groupsForPrint.map(g => {
@@ -5271,7 +5299,9 @@ function App() {
       const factor = appMode === 'proposal' ? (Number(i.packSize)||0) : (Number(i.volume)||0);
       return ss + factor * (Number(i.price)||0);
     }, 0), 0);
-    const printGrandTotal = Math.max(0, grandTotal - printHiddenSum);
+    // 入力途中の行（明細に出す行）の金額も足す（Excel の合計と同じ）
+    const printPendingSum = groupsForPrint.reduce((s, g) => s + (g._pendingAmt || 0), 0);
+    const printGrandTotal = Math.max(0, grandTotal - printHiddenSum + printPendingSum);
 
     // === 税額集計（見積モードのみ・商品ごと taxMode 反映） ===
     let taxSubtotalExcl = 0, taxAmount = 0, taxTotalIncl = 0;
@@ -5315,7 +5345,7 @@ function App() {
   // 部品が読めていないとき（古いキャッシュ・読み込みの失敗）は、これまでの形で出す（印刷できないよりよい）
   const useQuoteKit = () => appMode === 'quote' && !!(window.TaiyoEstimate && window.TaiyoEstimate.openPrint);
   // 印刷・PDF のファイル名の元（「宛先_日付」。これまでの PDF の名前と同じ）
-  const quoteFileBase = () => `${(clientName || proposalTitle || '見積').replace(/[\\/:*?"<>|]/g, '_')}_${proposalDate || new Date().toISOString().slice(0, 10)}`;
+  const quoteFileBase = () => `${(clientName || proposalTitle || '見積').replace(/[\\/:*?"<>|]/g, '_')}_${proposalDate || todayYmd()}`;
   // 長い行を、欄に入る長さで分ける。部品は1行を欄の幅まで縮めて入れるので、とても長い品名・備考は字が小さくなりすぎて読めない（今の印刷は折り返していた）。
   // 品名の欄は全角でおよそ22字、備考の欄は25字（字の大きさ11pt）。soft を超える行（縮めると読みにくくなる行）だけを、hard 以内で、空白・読点・かっこの前後で分ける（英数字の途中では切らない）。
   // 字の幅の目安は全角 1・半角 0.6
@@ -5485,7 +5515,7 @@ function App() {
         holder.style.cssText = 'position:fixed; left:-99999px; top:0; width:210mm; background:#fff; z-index:-1;';
         document.body.appendChild(holder);
         notify('PDFを生成しています…少々お待ちください');
-        const fname = `価格改定_${(clientName || '見積').replace(/[\\/:*?"<>|]/g, '_')}_${proposalDate || new Date().toISOString().slice(0, 10)}.pdf`;
+        const fname = `価格改定_${(clientName || '見積').replace(/[\\/:*?"<>|]/g, '_')}_${proposalDate || todayYmd()}.pdf`;
         requestAnimationFrame(() => setTimeout(() => {
           html2canvasBaseline(holder, { scale: 2, useCORS: true, backgroundColor: '#ffffff', windowWidth: holder.scrollWidth, logging: false }).then(canvas => {
             const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
@@ -5570,6 +5600,9 @@ function App() {
               unitPrice: Math.round(unitPrice*10)/10,
               unitPriceRaw: unitPrice,
               isHighlighted: !!inp.isHighlighted,
+              // 入力途中の行で選んだ税区分・赤字を落とさない（「追加」ボタンで足したときと同じ）
+              isRedText: !!inp.isRedText,
+              taxMode: inp.taxMode || taxMode,
               unitOverride: inp.unitOverride,
             };
             committedNewItems[g.id] = getEmptyItem();
@@ -5869,7 +5902,7 @@ function App() {
         document.body.appendChild(holder);
         notify('PDFを生成しています…少々お待ちください');
         const pageEl = holder.querySelector('.page') || holder;
-        const fname = `${(clientName||proposalTitle||'見積').replace(/[\\/:*?"<>|]/g,'_')}_${proposalDate||new Date().toISOString().slice(0,10)}.pdf`;
+        const fname = `${(clientName||proposalTitle||'見積').replace(/[\\/:*?"<>|]/g,'_')}_${proposalDate||todayYmd()}.pdf`;
         const cleanupPdf = () => { try { holder.remove(); } catch {} };
         // フォント描画の安定化のため次フレームまで待つ
         requestAnimationFrame(() => setTimeout(() => {
@@ -5965,7 +5998,7 @@ function App() {
   // === Excel（.xlsx）保存：印刷・PDF と同じ帳票を Excel で作る ===
   // 金額・小計・合計・消費税・差額は Excel の計算式（開いた時点の値は PDF と同じ。Excel で数量や単価を直すと再計算される）。
   // 書体は印刷と同じ BIZ UDP明朝 Medium（試算書は游ゴシック）。A4・余白・横1ページに収める印刷設定つき。
-  const xlFileName = (prefix) => `${prefix}${(clientName || proposalTitle || '見積').replace(/[\\/:*?"<>|]/g, '_')}_${proposalDate || new Date().toISOString().slice(0, 10)}.xlsx`;
+  const xlFileName = (prefix) => `${prefix}${(clientName || proposalTitle || '見積').replace(/[\\/:*?"<>|]/g, '_')}_${proposalDate || todayYmd()}.xlsx`;
   const xlMincho = (o) => Object.assign({ name: XL_MINCHO }, o);
   // 見積書／提案書（handlePrint の客先向け帳票と同じ内容）
   const buildQuoteXlsx = () => {
@@ -6624,7 +6657,7 @@ function App() {
                 setCurrentProposalId(null);
                 if (!saveName.trim() && (clientName || clientName2)) {
                   const parts = [clientName, clientName2].filter(s => s && s.trim()).join(' ');
-                  setSaveName(`${parts}_${proposalDate || new Date().toISOString().slice(0,10)}`);
+                  setSaveName(`${parts}_${proposalDate || todayYmd()}`);
                 }
                 setSaveFolderId(null); setLoadTab('save'); setShowLoadModal(true);
               }} title={currentProposalId ? '名前を付けて保存：別名で複製保存（既存はそのまま残ります）' : '名前を付けて保存：フォルダと名前を指定して保存'} className="flex items-center gap-1 bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-md shadow-sm text-[13px] font-bold transition"><Save className="w-4 h-4" /> 名前を付けて保存</button>
@@ -6728,14 +6761,14 @@ function App() {
             <input value={proposalTitle} onChange={e => setProposalTitle(e.target.value)} className="text-lg font-bold text-slate-900 outline-none bg-transparent border-b border-dashed border-slate-300 focus:border-blue-500 w-32" placeholder="御見積書" />
             <div className="flex items-start gap-1.5">
               <div className="flex flex-col gap-1">
-                <input value={clientName} onChange={e => setClientName(e.target.value)} placeholder="施設名（1段目）" className="text-base font-normal text-slate-800 border-b-2 border-slate-300 px-2 py-1 outline-none focus:border-blue-500 w-[260px] md:w-[340px] bg-transparent" />
-                <input value={clientName2} onChange={e => setClientName2(e.target.value)} placeholder="施設名（2段目・任意）" className="text-base font-normal text-slate-800 border-b border-dashed border-slate-300 px-2 py-1 outline-none focus:border-blue-500 w-[260px] md:w-[340px] bg-transparent" />
+                <input value={clientName} onChange={e => setClientName(e.target.value)} placeholder="施設名（1段目）" className="text-base font-normal text-slate-800 border-b-2 border-slate-300 px-2 py-1 outline-none focus:border-blue-500 w-[240px] sm:w-[260px] md:w-[340px] bg-transparent" />
+                <input value={clientName2} onChange={e => setClientName2(e.target.value)} placeholder="施設名（2段目・任意）" className="text-base font-normal text-slate-800 border-b border-dashed border-slate-300 px-2 py-1 outline-none focus:border-blue-500 w-[240px] sm:w-[260px] md:w-[340px] bg-transparent" />
               </div>
               <select value={clientHonorific} onChange={e => setClientHonorific(e.target.value)} className="text-sm text-slate-600 font-bold border border-slate-300 rounded px-1.5 py-1 outline-none bg-white mt-1">
                 <option value="御中">御中</option><option value="様">様</option>
               </select>
             </div>
-            <div className="flex items-center gap-2 ml-auto text-slate-600">
+            <div className="flex flex-wrap items-center gap-2 ml-auto text-slate-600">
               <span className="text-sm font-bold">No.</span>
               <input value={proposalNumber} onChange={e => setProposalNumber(e.target.value)} placeholder="見積番号" className="font-mono outline-none w-24 border-b border-dotted border-slate-300 text-sm px-1.5 py-1" />
               <span className="text-sm font-bold text-blue-700 whitespace-nowrap">📅 見積日</span>
@@ -8480,7 +8513,7 @@ function App() {
                 return <div className="flex gap-2 items-center flex-wrap">
                   <input type="text" placeholder="メーカー名 (例: 花王)" onChange={e => { curMakerName = e.target.value; }} id="maker-name-input" className="flex-1 min-w-[200px] px-3 py-2 border border-purple-300 rounded text-sm outline-none focus:border-purple-500" />
                   <label className="flex items-center gap-1 text-xs text-purple-700 font-bold whitespace-nowrap">📅 この日からの仕切り
-                    <input type="date" id="maker-date-input" defaultValue={new Date().toISOString().slice(0,10)} className="px-2 py-2 border border-purple-300 rounded text-sm outline-none focus:border-purple-500" />
+                    <input type="date" id="maker-date-input" defaultValue={todayYmd()} className="px-2 py-2 border border-purple-300 rounded text-sm outline-none focus:border-purple-500" />
                   </label>
                   <label className="bg-purple-600 hover:bg-purple-500 text-white px-4 py-2 rounded text-sm font-bold cursor-pointer whitespace-nowrap shadow-sm transition">
                     ＋ 新規登録
